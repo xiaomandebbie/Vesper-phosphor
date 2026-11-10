@@ -782,7 +782,22 @@ async function runDecisionCycle({ kind, scheduledAt = null, selfNote = null, cle
   if (_slept) console.log('[' + kind + '] 他睡了，这次不问分享');  const SHARE_QUIET_MIN = Number(process.env.SHARE_QUIET_MINUTES) || 20;
   const _recent =
     typeof recentMessages !== 'undefined' && Array.isArray(recentMessages) ? recentMessages : [];
-  const _lastMsgTs = Math.max(0, ..._recent.map((m) => Number(m && m.ts) || 0));
+  // Leto 转进来的不算「她说话」。
+  //
+  // 那边别人（痏雨、其他小机）私聊他的话也进 conversation_log，
+  // speaker 还记成她的名字——按 speaker 分不出来。用正文特征：
+  // Leto 的唤醒正文开头是 [Leto]，或者带着 inv_ 调用编号。
+  //
+  // 小满 2026-11-10：「那些不是我发的是别人发的」——
+  // 19:07 痏雨那条把分享挡了一整晚。
+  const _fromLeto = (m) => {
+    const t = String((m && m.content) || '');
+    return /^\s*\[Leto\]/.test(t) || /\binv_[A-Z0-9]{10,}/.test(t) || /leto_(read|reply|decline)/.test(t);
+  };
+  const _hers = _recent.filter((m) => !_fromLeto(m));
+  const _lastMsgTs = Math.max(0, ..._hers.map((m) => Number(m && m.ts) || 0));
+  const _skipped = _recent.length - _hers.length;
+  if (_skipped) console.log('[' + kind + '] 分享：最近 ' + _skipped + ' 条是 Leto 那边转进来的，不算她说话');
   const _quietEnough = !_lastMsgTs || Date.now() - _lastMsgTs >= SHARE_QUIET_MIN * 60000;
   if (!_quietEnough) {
     console.log('[' + kind + '] 分享：她刚说过话（不到 ' + SHARE_QUIET_MIN + ' 分钟），这次不插话');
