@@ -679,7 +679,10 @@ export async function askShare(messages, results) {
   return s && s !== NULL_STR && s !== UNDEF_STR ? s : null;
 }
 
-export async function decideWithMessages(context) {
+// skipPlay：被 Leto 叫醒那一轮不问消遣。
+// 那一轮 run-actions.js 的 isLetoWake 会把上班/花园/锈潮/读书全筛掉，
+// 问了也白问——而这是一整次模型调用，是被叫醒到他开口之间最大的一段等待。
+export async function decideWithMessages(context, { skipPlay = false } = {}) {
   // 第一阶段：菜单上没有上班、花园、锈潮、共读、Leto（见上面那段注释）
   const messages = [
     systemMessage(buildSystemPrompt(context, false)),
@@ -692,7 +695,8 @@ export async function decideWithMessages(context) {
   let out = after;
 
   try {
-    const play = await askPlay(after);
+    const play = skipPlay ? { actions: [], messages: after } : await askPlay(after);
+    if (skipPlay) console.log('decide(): 这轮是被叫醒的，跳过问消遣');
     out = play.messages;
     if (play.actions.length) {
       const base =

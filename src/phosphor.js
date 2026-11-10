@@ -59,7 +59,7 @@ import {
   parsePriorsFromMemory,
 } from './doing.js';
 
-const TICK_MS = 60 * 1000;
+const TICK_MS = Number(process.env.WAKE_TICK_MS) || 15 * 1000;
 // 约好的时间晚了多久就不算了。
 //
 // 原来是 3 分钟，太短 —— 一次完整唤醒（breath、feel、模型、论坛续步、听歌续步）
@@ -642,7 +642,9 @@ async function runDecisionCycle({ kind, scheduledAt = null, selfNote = null, cle
   let actionResults = [];
 
   try {
-    const out = await decideWithMessages(context);
+    const out = await decideWithMessages(context, {
+      skipPlay: /^\s*\[Leto/.test(String(selfNote ?? '')),
+    });
     decision = normalizeDecision(out.decision, wakeState.mood);
     messages = out.messages;
     // 调用真的成功返回了，正文确实进过他的上下文 —— 现在才算浮现过。
