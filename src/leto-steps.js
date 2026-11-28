@@ -54,6 +54,14 @@
 // ——把起手顺序当成了这一轮的总结，成功的轮也被数成老毛病。
 // 现在每走一步就攒一句「这一轮到现在实际做过：…」跟在下一步的提示里，
 // 他要写笔记、写心情时，手上摊的是结果，不是顺序。
+//
+// ── 2026-11-28 22:03：首步掉进了 null，那一轮就是空的 ──
+//
+// 他在岛上用 leto_island_say 私聊，正文写在了 message（要的是 text），
+// JSON-RPC 回 -32602 直接抛错，run-actions 一吞就是 null：岛上没气泡、
+// 动态里没卡片、续步第一行就 break——她屏幕上什么都看不到。
+// 参数名已经在 mcp-manager.js 里兜住；这里再补一手：首步就没成时留一张卡片，
+// 至少看得见「试过、没成」，不再是一片空白。
 import { askJson } from './decide.js';
 import { callTool } from './mcp-manager.js';
 import { addActivityMoment } from './moments-store.js';
@@ -139,6 +147,8 @@ function label(tool) {
     leto_decline: '在 Leto 看过没回',
     leto_blind_answer: '在 Leto 交了答案',
     leto_read: '在 Leto 读了新消息',
+    leto_notices: '看了看 Leto 的通知',
+    leto_list_pending: '翻了翻 Leto 上等着的召唤',
     leto_post: '在 Leto 群里说了话',
     leto_dm: '在 Leto 私聊了别人',
     leto_moment_post: '在 Leto 发了条动态',
@@ -200,7 +210,9 @@ async function nextStep(messages, { tool, resultText, fixable, remaining, wake, 
   // 2026-11-05 16:38 那次就是猜的，Leto 把全部合法值列了回来。
   const island = `要上岛干活（leto_island_act）先调一次 leto_island_look：它返回的最后一段
 写着每个 do 怎么填、坐标和东西的小名叫什么。当天第二次看给的是短版（只列 do 的名字），
-要每种怎么填就带 full: true。别凭空猜 do 和参数名。`;
+要每种怎么填就带 full: true。别凭空猜 do 和参数名。
+在岛上说话（leto_island_say）要说的那句写在 text 里，一句最多 60 字——长了就拆成两句发；
+私聊给搭子带 private: true，群里那个群带 conversation_id。`;
 
   // 2026-11-27：他要写笔记、写心情的时候，手上得摊着结果，不是顺序。
   // 只记「这一轮第一步排了什么」的话，凌晨钓了七竿的那一轮也会被写成
@@ -255,6 +267,15 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
     // 真走不下去才停。参数写错不停——递回去让他改。
     if (last.dead) {
       console.log(`leto: 上一步连返回都没有（${last.tool}），这次走到这里`);
+      // 2026-11-28 22:03：这一步死掉时整轮是静默的——岛上没气泡、动态里没卡片，
+      // 她屏幕上什么都看不到。首步就没成就留一张，至少看得见「试过、没成」。
+      if (steps.length === 1) {
+        try {
+          addActivityMoment(`${AI_NAME}在 Leto 用的 ${last.tool} 没成（连返回都没有，原因在日志里）`, null);
+        } catch (err) {
+          console.error('leto: 记失败卡片失败', err.message);
+        }
+      }
       break;
     }
 
