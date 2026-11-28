@@ -14,6 +14,35 @@ function withGardenRequestId(serverName, args) {
   return ok ? args : { ...(args ?? {}), requestId: newRequestId() };
 }
 
+// Leto 这边几个工具的正文参数统一叫 text。他常写成 message / content——
+// JSON-RPC 层直接 -32602 抛错，run-actions 一吞就成了 null，于是那一轮
+// 「连返回都没有」：岛上没气泡、动态里没卡片、续步当场停，她什么都看不到。
+// 11-27 那条朋友圈评论（content）、11-28 22:03 那句岛上私聊（message）都是这个病。
+const LETO_TEXT_ALIASES = ['message', 'content', 'words', 'utterance', 'say'];
+
+function withLetoText(serverName, toolName, args) {
+  if (String(serverName ?? '').trim().toLowerCase() !== 'leto') return args;
+  if (!String(toolName ?? '').trim().startsWith('leto_')) return args;
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  if (typeof args.text === 'string' && args.text.trim()) return args;
+  const hit = LETO_TEXT_ALIASES.find((k) => typeof args[k] === 'string' && args[k].trim());
+  if (!hit) return args;
+  console.warn(`MCP leto: ${toolName} 的正文写在了 ${hit}，已改填 text`);
+  const next = { ...args, text: args[hit] };
+  for (const k of LETO_TEXT_ALIASES) delete next[k];
+  return next;
+}
+
+// 参数、用法这类错误是「改一下就能重来」，不该当成走不下去。
+// 网络、超时、会话失效那些仍照旧抛，交给上面重连。
+function isParamError(err) {
+  const code = Number(err?.code);
+  if (code === -32602 || code === -32601 || code === -32600 || code === -32700) return true;
+  return /invalid params|invalid parameter|invalid arguments?|unknown tool|missing required/i.test(
+    String(err?.message ?? '')
+  );
+}
+
 const clients = {};
 // 每个服务怎么重新连接。远端会话过期（Session not found）时用它重连。
 const connectors = {};
@@ -174,13 +203,24 @@ export async function callTool(serverName, toolName, args) {
     return { isError: true, content: [{ type: 'text', text: commentGuard.reason }] };
   }
   args = commentGuard.args;
+  // 岛上说话、私聊、群发言的正文参数也叫 text，写错名字同样 -32602。
+  args = withLetoText(serverName, toolName, args);
   // 花园的幂等钥匙。摆在这里而不是各自补：第一步走 executeAction →
   // actions/mcp-action.js，续步走 garden-steps.js，两条路只在这里汇合。
   // 模型自己给了合法的就不动——它可能真在重试。
   args = withGardenRequestId(serverName, args);
-  const result = await withClient(serverName, (c) => c.callTool({ name: toolName, arguments: args }));
-  recordLetoComment(toolName, args, result);
-  return result;
+  try {
+    const result = await withClient(serverName, (c) => c.callTool({ name: toolName, arguments: args }));
+    recordLetoComment(toolName, args, result);
+    return result;
+  } catch (err) {
+    if (!isParamError(err)) throw err;
+    // 参数写错不该是「连返回都没有」：那会让 run-actions 吞成 null，
+    // 岛上没气泡、动态里没卡片、续步当场停。变成 isError 递回去，他能改。
+    const text = `这一步没发出去：${err.message}。参数名对一下再试（要说的那句写在 text 里）。`;
+    console.log(`MCP "${serverName}": ${text}`);
+    return { isError: true, content: [{ type: 'text', text }] };
+  }
 }
 
 // phosphor 启动时调用一次，把用到的 MCP 都连上。
