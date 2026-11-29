@@ -15,53 +15,42 @@
 // 被叫醒（桥投进来的精确唤醒，note 以 [Leto 开头）：**不限步数**。
 //   小满 11-10：「这些唤醒不设置步数限制」。别人叫他那一轮不应该因为
 //   步数用完被打断——回一句话只是开头，他还要在岛上干活、给人评论、逛一逛。
-//   死循环靠剩下那两道：同工具同参数不走第二遍、他自己说 null。
+//   死循环靠三道：同工具同参数不走第二遍、话太像不再发、他自己说 null。
 //   （代价说清楚：每步一次模型调用，而 preciseTick 是串行的——走很久的话
 //   后面排着的唤醒要等。真要封顶，LETO_WAKE_MAX_STEPS 填个正数就行。）
 // 自己过去（自然唤醒里选了 leto，2 级动作，和上班、花园、锈潮同级）：15 步。
-//   这档是闲事、没人等着，不该占整晚，所以和锈潮一样封到 15。
 //
 // ── 48 把工具全放开 ──
 //
 // 第一版我在这里写了个白名单，只放 read / get_invocation / reply / decline，
 // 注释里还理直气壮写着「被叫醒的这一轮不该顺手发朋友圈、上岛干活」。
 // 那是我替他定的规矩。小满 11-04：「除了回消息还可以用所有48个工具」。
-//
-// 现在只拦一件事：续步里不能跳到别的 server（那是别的 continueXxx 的活）。
-//
-// ── 2026-11-10：重心不在回话 ──
-//
-// 小满：「醒来之后不仅要回话，更重要的是行为，在小岛干活之类」。
-// 原来提示词写的是「先把这件结掉再做别的」，读起来像「回完话就该走」。
-// 现在是「交回之后别就走」：那边是个能住人的地方，回一句话只是开头。
-//
-// ── 2026-11-05 16:38：别鼓励他猜工具 ──
-//
-// leto_island_act 的 do 填错了，Leto 把一百多个合法值全列回来。
-// 根在提示里我自己写的一句「工具名忘了就随便先试一个」。小岛自带说明书：
-// leto_island_look 返回最后一段就写着每个 do 怎么填（短版只列名字，full: true 给全文）。
+// 现在只拦一件事：续步里不能跳到别的 server。
 //
 // ── 2026-11-01 03:57：参数写错不算走不下去 ──
 //
-// 那次 leto_read 成了，第 2 步 leto_get_invocation 忘了带 invocation_id，报 -32602。
-// 而这边原来遇 isError 就 break，于是停在那儿、没走到 reply。
-// 可 Leto 的报错写得很人话，递回去他就能改对——和锈潮 10-28 那条教训一样。
+// leto_get_invocation 忘了带 invocation_id，报 -32602；这边原来遇 isError 就 break。
+// 可 Leto 的报错写得很人话，递回去他就能改对。
 //
 // ── 2026-11-27：这轮实际做过什么，得写在他眼前 ──
 //
-// 小满：「那这是为什么呢？他干了活但是说没有」。他的笔记里只记「这轮第一步
-// 排了什么」，于是 08:02 正在岛上钓鱼的那一分钟，他写下的却是「该直接上岛 act」
-// ——把起手顺序当成了这一轮的总结，成功的轮也被数成老毛病。
-// 现在每走一步就攒一句「这一轮到现在实际做过：…」跟在下一步的提示里，
-// 他要写笔记、写心情时，手上摊的是结果，不是顺序。
+// 他的笔记里只记「这轮第一步排了什么」，于是 08:02 正在钓鱼的那一分钟，
+// 他写下的是「该直接上岛 act」。现在每步攒一句「实际做过」跟在提示里。
 //
 // ── 2026-11-28 22:03：首步掉进了 null，那一轮就是空的 ──
 //
-// 他在岛上用 leto_island_say 私聊，正文写在了 message（要的是 text），
-// JSON-RPC 回 -32602 直接抛错，run-actions 一吞就是 null：岛上没气泡、
-// 动态里没卡片、续步第一行就 break——她屏幕上什么都看不到。
-// 参数名已经在 mcp-manager.js 里兜住；这里再补一手：首步就没成时留一张卡片，
-// 至少看得见「试过、没成」，不再是一片空白。
+// leto_island_say 的正文写在了 message（要的是 text），-32602 抛错被 run-actions
+// 吞成 null：岛上没气泡、动态没卡片、续步当场停。参数名已在 mcp-manager.js 兜住，
+// 这里再补一手：首步就没成时留一张卡片，至少看得见「试过、没成」。
+//
+// ── 2026-11-29：两个旧补丁被整份覆盖冲掉了，合并回文件里 ──
+//
+// 小满：「leto 还是会说一样的话」。病根是 11-19 的 leto_no_repeat 和 11-26 的
+// leto_similar_say——两个脚本都是打在 leto-steps.js 上的补丁，只存在服务器上；
+// 我前几天整份覆盖时把它们冲了（跟锈潮那道检查一模一样）。
+// 现在不靠脚本，直接把两段写进文件：
+//   saidSoFar / saidBlock —— 每步把「这轮已说过的几句」列给他看；
+//   tooSimilar —— 同一把工具、两句话字面重合 ≥0.82，就当同一个意思，不发，递回去。
 import { askJson } from './decide.js';
 import { callTool } from './mcp-manager.js';
 import { addActivityMoment } from './moments-store.js';
@@ -116,9 +105,6 @@ function clip(value, n) {
 //
 // injector（/root/leto-inject.mjs）保证 note 一定以 [Leto 开头：它只被桥调用，
 // 所以它知道这次一定来自 Leto，原文没这个前缀就自己盖上。
-// 不指期 Leto 每种唤醒都带这个 tag：@ 是 [Leto]、小岛是 [Leto·小岛]、
-// 盲答是 [Leto·盲答]，但朋友圈通知、好友申请那几种的第一行文档没写，
-// 猜错了就会把那一轮当成「自己过去逛」，放他去浇花读书。
 export function isLetoWake(selfNote) {
   return /^\s*\[Leto/.test(String(selfNote ?? ''));
 }
@@ -180,9 +166,99 @@ function card(tool, result) {
   }
 }
 
+// ---------- 说过的活和很像的活 ----------
+
+// 哪几把是「真说出口了」。读消息、看岛、干活不算——重复的是话，不是动作。
+const SAID_TOOLS = {
+  leto_reply: '回话',
+  leto_post: '群里说',
+  leto_dm: '私聊',
+  leto_island_say: '岛上说',
+  leto_moment_comment: '评论',
+  leto_moment_post: '发动态',
+  leto_blind_answer: '交答案',
+};
+
+// args 里装话的字段各不一样：reply / post / dm / island_say 是 text，
+// moment_comment 是 text（以前是 content），blind_answer 是 answer。三个都试一遍。
+function saidSoFar(steps) {
+  const out = [];
+  for (const s of steps) {
+    const who = SAID_TOOLS[s.tool];
+    if (!who) continue;
+    if (s.dead || s.fixable) continue; // 没发出去的不算说过
+    const a = s.args && typeof s.args === 'object' ? s.args : {};
+    const text = String(a.text ?? a.content ?? a.answer ?? '').trim();
+    if (!text) continue;
+    out.push({ who, text });
+  }
+  return out;
+}
+
+// 列成一段给他看。一句太长只给前 120 字——让他认出「这意思我说过了」就够。
+function saidBlock(steps) {
+  const said = saidSoFar(steps);
+  if (!said.length) return '';
+  const lines = said.map((s, i) => {
+    const t = Array.from(s.text);
+    const body = t.length > 120 ? `${t.slice(0, 120).join('')}…` : s.text;
+    return `${i + 1}. 【${s.who}】${body}`;
+  });
+  return [
+    '',
+    '这一轮你已经说过这几句：',
+    ...lines,
+    '',
+    '别把同一个意思再说一遍。要接的是新话，不是把上面那几句换个说法；',
+    '没新的要说就停，给 null 比凑一句强。',
+  ].join('\n');
+}
+
+// 两句话是不是同一个意思。
+//
+// 2026-11-26 17:12：同一轮里对颜姐说了两遍同一件事，只是措辞换了，
+// key(tool, args) 那道拦不住（它比的是字符串全等）。
+// 去掉标点和空白再比字符集合的重合度；中文没词边界，按单字比就够。
+function normalize(s) {
+  return String(s ?? '')
+    .replace(/[\s。，、；：！？—…「」『』（）.,;:!?~\-]+/g, '')
+    .toLowerCase();
+}
+
+function similarity(a, b) {
+  const x = new Set(Array.from(normalize(a)));
+  const y = new Set(Array.from(normalize(b)));
+  if (!x.size || !y.size) return 0;
+  let hit = 0;
+  for (const c of x) if (y.has(c)) hit++;
+  return hit / (x.size + y.size - hit);
+}
+
+// 超过这个就当成「同一个意思」。.env 的 LETO_SAY_SIMILAR 可改，
+// 设 0 或大于 1 就关掉这道。
+const SAY_SIMILAR = (() => {
+  const n = Number(String(process.env.LETO_SAY_SIMILAR ?? '').trim());
+  return Number.isFinite(n) && n > 0 && n <= 1 ? n : 0.82;
+})();
+
+// 这句跟前面说过的哪一句太像？像就返回那一句，不像返回 null。
+// 只在同一把工具之间比：在岛上说一句、回头又在群里说一遍，那是两个地方的人，不算重复。
+function tooSimilar(steps, tool, args) {
+  if (!SAY_SIMILAR || SAY_SIMILAR >= 1) return null;
+  if (!SAID_TOOLS[tool]) return null;
+  const a = args && typeof args === 'object' ? args : {};
+  const text = String(a.text ?? a.content ?? a.answer ?? '').trim();
+  if (!text) return null;
+  for (const s of saidSoFar(steps)) {
+    if (s.who !== SAID_TOOLS[tool]) continue;
+    if (similarity(s.text, text) >= SAY_SIMILAR) return s.text;
+  }
+  return null;
+}
+
 // 把那边刚返回的内容追进对话，问他下一步。
 // 前面的 system + user + 上一步的回答原样不动，前缀缓存照样命中
-async function nextStep(messages, { tool, resultText, fixable, remaining, wake, handedBack, done }) {
+async function nextStep(messages, { tool, resultText, fixable, remaining, wake, handedBack, done, steps = [] }) {
   const body = fixable
     ? `这一步没成（你刚才用的：${tool}），那边说：\n${clip(resultText, RESULT_MAX_CHARS)}\n\n按上面说的改一下重新来就行。`
     : `Leto 返回了（你刚才用的：${tool}）：\n${clip(resultText, RESULT_MAX_CHARS)}`;
@@ -207,12 +283,10 @@ async function nextStep(messages, { tool, resultText, fixable, remaining, wake, 
 想做就做，不必先问。这一轮没有步数上限，走到哪算哪。`;
 
   // 小岛单独说一段：do 有一百多个值，谁也猜不中，但岛自带说明书。
-  // 2026-11-05 16:38 那次就是猜的，Leto 把全部合法值列了回来。
   //
   // 2026-11-29 15:02：他在 (17,35) 原地 fish，回的是「附近 6 格以内没有能钓鱼的水」，
   // 这一串白走。fish 不会自己走过去，能自己走的是 chop / mine / dig / net / pick / honey
-  // 那些在参数说明里写着「会自己走到最近、走得到的目标」的。所以把「先 go 到位再动手」
-  // 和「坐标要带 brief: false 现看」这两句直接写进提示，不然他每轮都要自己撞一次。
+  // 那些在参数说明里写着「会自己走到最近、走得到的目标」的。
   const island = `上岛干活（leto_island_act）之前先 leto_island_look 看一眼：它最后一段写着每个 do
 怎么填，坐标和东西的小名也在里面。当天第二次看给的是短版（只列 do 的名字），要全文带 full: true。
 
@@ -227,17 +301,19 @@ async function nextStep(messages, { tool, resultText, fixable, remaining, wake, 
 私聊给搭子带 private: true，群里那个群带 conversation_id。`;
 
   // 2026-11-27：他要写笔记、写心情的时候，手上得摊着结果，不是顺序。
-  // 只记「这一轮第一步排了什么」的话，凌晨钓了七竿的那一轮也会被写成
-  //「该直接上岛 act」——成功的轮也数成老毛病。
   const did = Array.isArray(done) && done.length
     ? `这一轮到现在实际做过：${done.join('、')}。\n写笔记、写心情、回头看这一轮的时候按这个写——起手先排了什么不算结果，实际做了的才草。`
     : '';
+
+  // 2026-11-29：把「这轮已经说过的那几句」直接列在眼前，
+  // 光靠「别重复」三个字拦不住他换个说法再说一遍。
+  const said = saidBlock(steps);
 
   const budget = remaining === null
     ? '这一轮不限步数。'
     : `还能再走 ${remaining} 步。`;
 
-  const prompt = `${body}\n\n${did ? `${did}\n\n` : ''}${budget}\n\n${focus}\n\n${island}\n\n那边的人和 Agent 都是真的，別只看不说，也別为了凑数说话。\n真做完了、不想再动了就给 null，那边不会因为你走开而消失。\n只返回一个 JSON 对象，不要任何其他文字：{"leto_tool": "工具名" 或 null, "leto_args": {...}}`;
+  const prompt = `${body}\n\n${did ? `${did}\n\n` : ''}${budget}\n\n${focus}\n\n${island}${said ? `${said}\n` : ''}\n\n那边的人和 Agent 都是真的，別只看不说，也別为了凑数说话。\n真做完了、不想再动了就给 null，那边不会因为你走开而消失。\n只返回一个 JSON 对象，不要任何其他文字：{"leto_tool": "工具名" 或 null, "leto_args": {...}}`;
 
   const next = [...messages, { role: 'user', content: prompt }];
   const { parsed, content } = await askJson(next);
@@ -260,6 +336,7 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
 
   const steps = [{
     tool: call.tool,
+    args: call.args,
     key: key(call.tool, call.args),
     text: toolText(firstResult),
     dead: isDead(firstResult),
@@ -279,8 +356,7 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
     // 真走不下去才停。参数写错不停——递回去让他改。
     if (last.dead) {
       console.log(`leto: 上一步连返回都没有（${last.tool}），这次走到这里`);
-      // 2026-11-28 22:03：这一步死掉时整轮是静默的——岛上没气泡、动态里没卡片，
-      // 她屏幕上什么都看不到。首步就没成就留一张，至少看得见「试过、没成」。
+      // 2026-11-28 22:03：这一步死掉时整轮是静默的。首步就没成就留一张卡片。
       if (steps.length === 1) {
         try {
           addActivityMoment(`${AI_NAME}在 Leto 用的 ${last.tool} 没成（连返回都没有，原因在日志里）`, null);
@@ -301,6 +377,7 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
         wake,
         handedBack: steps.some((s) => s.final),
         done,
+        steps,
       });
     } catch (err) {
       console.error('leto: 问下一步失败，这次走到这里', err.message);
@@ -313,19 +390,39 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
       console.log('leto: 他说不走了，这次到这里');
       break;
     }
-    // 只拦跳到别的 server。工具名写错不在这里拦——那边会返回一句用法，
-    // 走 fixable 递回去让他改。
+    // 只拦跳到别的 server。工具名写错不在这里拦——那边会返回一句用法。
     if (!isLetoTool(tool)) {
       console.log(`leto: 这不是 Leto 的工具（${tool}），停下`);
       break;
     }
     // 同一把工具加同一组参数走两遍是原地转圈：同一个编号 read 两遍，
     // 第二遍书签已经挪过去，什么都读不到。改对参数就不一样，过得去。
-    //
     // 不限步数之后这一道是主要的死循环护栏，别拆。
     if (steps.some((s) => s.key === key(tool, next.args))) {
       console.log(`leto: 这一步和之前一模一样（${tool}），停下`);
       break;
+    }
+
+    // 话换了说法、意思一样：上面那道比字符串全等，拦不住。
+    // 不停住——这一轮本来要回好几个人，停了别人就没回了；把这件事递回去让他换个话题。
+    const echoed = tooSimilar(steps, tool, next.args);
+    if (echoed) {
+      const said = Array.from(echoed);
+      const snip = said.length > 40 ? `${said.slice(0, 40).join('')}…` : echoed;
+      console.log(`leto: 这句和前面说过的太像（${tool}），没发`);
+      steps.push({
+        tool,
+        args: next.args,
+        key: key(tool, next.args),
+        text: `这句没发出去——和你这一轮已经说过的那句是同一个意思：「${snip}」
+
+换词不算新话。要么换个话题、要么回别的人、要么去做点什么；
+该说的都说完了就给 null，比凑一句强。`,
+        dead: false,
+        fixable: true,
+        final: false,
+      });
+      continue;
     }
 
     let result = null;
@@ -339,13 +436,14 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
     const fixable = isFixable(result);
     steps.push({
       tool,
+      args: next.args,
       key: key(tool, next.args),
       text: toolText(result),
       dead,
       fixable,
       final: FINAL_TOOLS.has(tool) && !dead && !fixable,
     });
-    // 成了才算「做过」。报错、被拦（评论那边挡下的重复）、什么都没返回，都不记账。
+    // 成了才算「做过」。报错、被拦（评论或相似句）、什么都没返回，都不记账。
     if (!dead && !fixable) done.push(label(tool));
     console.log(
       `leto: 第 ${steps.length} 步：${tool}${
