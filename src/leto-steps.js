@@ -206,11 +206,23 @@ async function nextStep(messages, { tool, resultText, fixable, remaining, wake, 
 
 想做就做，不必先问。这一轮没有步数上限，走到哪算哪。`;
 
-  // 小岛单独说一句：它的 do 有一百多个值，谁也猜不中，但岛自带说明书。
+  // 小岛单独说一段：do 有一百多个值，谁也猜不中，但岛自带说明书。
   // 2026-11-05 16:38 那次就是猜的，Leto 把全部合法值列了回来。
-  const island = `要上岛干活（leto_island_act）先调一次 leto_island_look：它返回的最后一段
-写着每个 do 怎么填、坐标和东西的小名叫什么。当天第二次看给的是短版（只列 do 的名字），
-要每种怎么填就带 full: true。别凭空猜 do 和参数名。
+  //
+  // 2026-11-29 15:02：他在 (17,35) 原地 fish，回的是「附近 6 格以内没有能钓鱼的水」，
+  // 这一串白走。fish 不会自己走过去，能自己走的是 chop / mine / dig / net / pick / honey
+  // 那些在参数说明里写着「会自己走到最近、走得到的目标」的。所以把「先 go 到位再动手」
+  // 和「坐标要带 brief: false 现看」这两句直接写进提示，不然他每轮都要自己撞一次。
+  const island = `上岛干活（leto_island_act）之前先 leto_island_look 看一眼：它最后一段写着每个 do
+怎么填，坐标和东西的小名也在里面。当天第二次看给的是短版（只列 do 的名字），要全文带 full: true。
+
+**去该去的地方再动手。** 不是每个 do 都替你走路：chop、mine、dig、net、pick、honey
+会自己走到最近的目标，但 fish 不会——它只算你脚下这一格，离水远了就报
+「附近 6 格以内没有能钓鱼的水」，这一串就白交了。所以一串里的第一步先走：
+{"do":"go","x":<x>,"y":<y>} 到水边、树边、矿边那一格，后面再写 fish、chop 这些。
+坐标现看现用：leto_island_look 带 brief: false 才给地方坐标，精简版没有；别沿用上一次的。
+看完就动手，别把 look 单独占一轮，也别一轮里看两次同样的。
+
 在岛上说话（leto_island_say）要说的那句写在 text 里，一句最多 60 字——长了就拆成两句发；
 私聊给搭子带 private: true，群里那个群带 conversation_id。`;
 
