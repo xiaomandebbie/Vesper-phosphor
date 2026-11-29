@@ -4,11 +4,11 @@
 // 1) 正文参数名（2026-11-27）：leto_moment_comment 要 text，他写 content；
 //    leto_island_say 要 text，他写 content / message。JSON-RPC 回 -32602 抛错，
 //    run-actions 一吞就是 null。这里把正文挪进 text，**并把原来那个键删掉**。
-//    2026-11-29 16:42 那次就是只搬不删：args 里同时有 content 和 text，Leto 不认，
-//    那一步还是没成——日志里只剩一行「走了 1 步」，没有「实际做了」。
+//    2026-11-29 16:42 那次就是只搬不删：args 里同时有 content 和 text，Leto 不认。
 // 2) 同一条评论不重复回（2026-11-27）。
 // 3) 同一句话不重复说（2026-11-29）：账本记发成功的那几句，按工具+渠道分；
 //    45 分钟内字面重合 0.86 以上就不发，递回去让他换话题。跨轮、跨字段名都管。
+//    leto_send_voice 也算说话——同一句先打字再录音，一样拦。
 //
 // 只认 Leto 的工具，别的 server 原样放行。
 
@@ -42,6 +42,7 @@ const SAY_SIMILAR = (() => {
 const SAY_MIN_CHARS = 12;
 
 // 哪几把是「真说出口了」。读消息、看岛、干活不算——重复的是话，不是动作。
+// 2026-11-29：补上 leto_send_voice（Leto 现在是 56 把，语音那把以前漏在这里）。
 const SPEAK_TOOLS = new Set([
   'leto_island_say',
   'leto_reply',
@@ -50,6 +51,7 @@ const SPEAK_TOOLS = new Set([
   'leto_moment_comment',
   'leto_moment_post',
   'leto_blind_answer',
+  'leto_send_voice',
 ]);
 
 // 正文可能被写错到这几个键上。搬进 text 之后一定要删——
