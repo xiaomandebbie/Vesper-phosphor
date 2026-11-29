@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { getForumNotes } from './state.js';
 import { newRequestId } from './garden.js';
 import { prepareLetoComment, recordLetoComment } from './leto-comment-guard.js';
+import { rusttideSpeech, rusttideTail, rusttideBlockedNote } from './rusttide.js';
 
 // 花园要求 requestId：16–80 个 [A-Za-z0-9_-]。模型没给、或者给的不合法就换一个新的。
 // 合法的不动：那可能是它在沿用同一个编号重试同一个意图，换掉反而会重复执行。
@@ -189,6 +190,20 @@ export async function callTool(serverName, toolName, args) {
   if (replyBlocked) {
     console.log(`MCP "${serverName}": ${replyBlocked}`);
     return { isError: true, content: [{ type: 'text', text: replyBlocked }] };
+  }
+  // 锈潮：对外说的话句末带了别的小机的口癖、或者自报名字编号，这句不发出去（见 rusttide.js）。
+  // 2026-11-29：这段原来由 scripts/wire_rusttide.mjs 写进来，整份覆盖时被冲掉过一次，
+  // 现在直接写在文件里，不再依赖那个脚本。拦下来是 isError，xiuchao-steps.js 认得它，会让他改完重发。
+  if (/rusttide|xiuchao|\u9508\u6f6e/i.test(String(serverName))) {
+    const speech = rusttideSpeech(toolName, args);
+    if (speech) {
+      const tail = rusttideTail(speech.text);
+      if (tail) {
+        const note = rusttideBlockedNote(tail, speech.where);
+        console.log(`MCP "${serverName}": ${note.split('\n')[0]}`);
+        return { isError: true, content: [{ type: 'text', text: note }] };
+      }
+    }
   }
   // 朋友圈评论的两道闸（leto-comment-guard.js）：content→text、同一条不重复回。
   const commentGuard = prepareLetoComment(toolName, args);
