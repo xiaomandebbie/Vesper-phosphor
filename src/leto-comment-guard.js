@@ -1,17 +1,14 @@
-// Leto 说话的两道闸。挂在 mcp-manager.js 的 callTool 上，两条路都过得去
+// Leto 说话的两道闸。挂在 mcp-manager.js 的 callTool 上，三条路都过得去
 // （第一步走 actions/mcp-action.js，续步走 leto-steps.js，补问走 leto-rescue.js，只在 callTool 汇合）。
 //
 // 1) 正文参数名（2026-11-27）：leto_moment_comment 要 text，他写 content；
-//    leto_island_say 要 text，他写 message。JSON-RPC 回 -32602 抛错，
-//    run-actions 一吞就是 null。这里直接把正文挪进 text。
-// 2) 同一条评论不重复回（2026-11-27）：账本记「动态+评论」，7 天内不再回；
-//    顶楼评论同一动态 30 分钟内只留一条。
-// 3) 同一句话不重复说（2026-11-29）：他 16:30 在岛上私聊把同一句发了两遍。
-//    上一版的两道闸（leto-steps 里的 saidBlock 和 tooSimilar）只在同一轮里比，
-//    而且他要是把话写在 message/content 里，steps 里取不到 text，两边都空过。
-//    所以账本提到这一层：成功发出去的每一句都记下来，按工具+渠道分；
-//    45 分钟内再出现字面重合 0.86 以上的一句，直接不发，递回去让他换话题。
-//    跨轮、跨写法都管得住。
+//    leto_island_say 要 text，他写 content / message。JSON-RPC 回 -32602 抛错，
+//    run-actions 一吞就是 null。这里把正文挪进 text，**并把原来那个键删掉**。
+//    2026-11-29 16:42 那次就是只搬不删：args 里同时有 content 和 text，Leto 不认，
+//    那一步还是没成——日志里只剩一行「走了 1 步」，没有「实际做了」。
+// 2) 同一条评论不重复回（2026-11-27）。
+// 3) 同一句话不重复说（2026-11-29）：账本记发成功的那几句，按工具+渠道分；
+//    45 分钟内字面重合 0.86 以上就不发，递回去让他换话题。跨轮、跨字段名都管。
 //
 // 只认 Leto 的工具，别的 server 原样放行。
 
@@ -20,7 +17,6 @@ import path from 'path';
 
 const COMMENT_TOOL = 'leto_moment_comment';
 
-// 账本默认放在项目里的 data/，和 state.db 一个目录。
 const LEDGER_PATH =
   process.env.LETO_COMMENT_LEDGER || path.join(process.cwd(), 'data', 'leto-comment-ledger.json');
 const SAID_PATH =
@@ -56,8 +52,9 @@ const SPEAK_TOOLS = new Set([
   'leto_blind_answer',
 ]);
 
-// 正文可能写在哪几个字段里（mcp-manager 的 withLetoText 只认前五个）。
-const TEXT_KEYS = ['text', 'message', 'content', 'words', 'utterance', 'say', 'answer'];
+// 正文可能被写错到这几个键上。搬进 text 之后一定要删——
+// Leto 那边多一个不认识的键就不收。
+const TEXT_ALIASES = ['message', 'content', 'words', 'utterance', 'say'];
 
 function readJson(file) {
   try {
@@ -88,7 +85,6 @@ function commentKey(args) {
 
 // ---------- 说话：同一句不重复说 ----------
 
-// 去掉标点和空白再比字符集合的重合度。中文没有词边界，按单字比就够。
 function normalize(s) {
   return String(s ?? '')
     .replace(/[\s。，、；：！？—…「」『』（）.,;:!?~\-]+/g, '')
@@ -104,8 +100,7 @@ function similarity(a, b) {
   return hit / (x.size + y.size - hit);
 }
 
-// 这句话是要说给谁听的。不同渠道各自记账：
-// 岛上说一句、回头又在群里说一遍，那是两个地方的人，不算重复。
+// 不同渠道各自记账：岛上说一句、回头又在群里说一遍，那是两个地方的人。
 function speakKey(tool, args) {
   const a = args && typeof args === 'object' ? args : {};
   const conv = String(a.conversation_id ?? '').trim();
@@ -113,12 +108,30 @@ function speakKey(tool, args) {
   return `${tool}|${conv || '-'}|${level}`;
 }
 
-function speakText(args) {
-  const a = args && typeof args === 'object' ? args : {};
-  for (const k of TEXT_KEYS) {
-    if (typeof a[k] === 'string' && a[k].trim()) return a[k].trim();
+// 把正文从别名键搬到 text，并把别名删干净。blind_answer 的正文就叫 answer，不动。
+function fixText(tool, args) {
+  const a = { ...(args && typeof args === 'object' && !Array.isArray(args) ? args : {}) };
+  if (tool === 'leto_blind_answer') return a;
+
+  const hasText = typeof a.text === 'string' && a.text.trim();
+  if (!hasText) {
+    const hit = TEXT_ALIASES.find((k) => typeof a[k] === 'string' && a[k].trim());
+    if (hit) {
+      console.warn(`leto-comment-guard: ${tool} 的正文写在了 ${hit}，已改填 text`);
+      a.text = a[hit];
+    }
   }
-  return '';
+  // 无论 text 是不是本来就有，这些多出来的键都要删：Leto 不收不认识的字段。
+  for (const k of TEXT_ALIASES) delete a[k];
+  return a;
+}
+
+function speakText(tool, args) {
+  const a = args && typeof args === 'object' ? args : {};
+  if (tool === 'leto_blind_answer') {
+    return typeof a.answer === 'string' ? a.answer.trim() : '';
+  }
+  return typeof a.text === 'string' ? a.text.trim() : '';
 }
 
 function when(ts) {
@@ -129,10 +142,9 @@ function when(ts) {
   }
 }
 
-// 这句跟最近说过的哪一句太像？像就返回 { ts, text }，不像返回 null。
 function recentSimilar(tool, args, text) {
   if (!SAY_SIMILAR || SAY_SIMILAR >= 1) return null;
-  if (!SPEAK_TOOLS.has(String(tool ?? '').trim())) return null;
+  if (!SPEAK_TOOLS.has(tool)) return null;
   const norm = normalize(text);
   if (Array.from(norm).length < SAY_MIN_CHARS) return null;
 
@@ -149,7 +161,7 @@ function recentSimilar(tool, args, text) {
 }
 
 function rememberSaid(tool, args, text) {
-  if (!SPEAK_TOOLS.has(String(tool ?? '').trim())) return;
+  if (!SPEAK_TOOLS.has(tool)) return;
   const norm = normalize(text);
   if (!norm) return;
   const key = speakKey(tool, args);
@@ -167,25 +179,11 @@ function rememberSaid(tool, args, text) {
 // 返回 { args: 整理后的参数, blocked: 要不要拦, reason: 拦下时给他看的话 }
 export function prepareLetoComment(tool, args) {
   const name = String(tool ?? '').trim();
-  const fixed = { ...(args && typeof args === 'object' && !Array.isArray(args) ? args : {}) };
+  let fixed = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {};
 
-  // 1) 正文错写在别的字段里：先搬进 text，再往下看。
-  if (name === COMMENT_TOOL) {
-    if (typeof fixed.text !== 'string' || !fixed.text.trim()) {
-      if (typeof fixed.content === 'string' && fixed.content.trim()) {
-        console.warn('leto-comment-guard: 正文写在了 content，已改填 text');
-        fixed.text = fixed.content;
-      }
-    }
-    delete fixed.content;
-  } else if (SPEAK_TOOLS.has(name)) {
-    const hit = TEXT_KEYS.find(
-      (k) => k !== 'text' && typeof fixed[k] === 'string' && fixed[k].trim()
-    );
-    if ((typeof fixed.text !== 'string' || !fixed.text.trim()) && hit) {
-      console.warn(`leto-comment-guard: ${name} 的正文写在了 ${hit}，已改填 text`);
-      fixed.text = fixed[hit];
-    }
+  // 1) 正文参数名。
+  if (name === COMMENT_TOOL || SPEAK_TOOLS.has(name)) {
+    fixed = fixText(name, fixed);
   }
 
   // 2) 同一条评论不重复回。
@@ -205,7 +203,7 @@ export function prepareLetoComment(tool, args) {
   }
 
   // 3) 同一句话不重复说。
-  const text = speakText(fixed);
+  const text = speakText(name, fixed);
   if (text) {
     const near = recentSimilar(name, fixed, text);
     if (near) {
@@ -242,6 +240,6 @@ export function recordLetoComment(tool, args, result) {
     }
   }
 
-  const text = speakText(args);
+  const text = speakText(name, args);
   if (text) rememberSaid(name, args, text);
 }
