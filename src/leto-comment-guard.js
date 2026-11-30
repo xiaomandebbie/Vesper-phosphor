@@ -1,48 +1,49 @@
-// Leto 说话的两道闸。挂在 mcp-manager.js 的 callTool 上，三条路都过得去
-// （第一步走 actions/mcp-action.js，续步走 leto-steps.js，补问走 leto-rescue.js，只在 callTool 汇合）。
+// Leto 说话的闸。挂在 mcp-manager.js 的 callTool 上，三条路都汇合在这里：
+// 第一步走 actions/mcp-action.js，续步走 leto-steps.js，补问走 leto-rescue.js。
 //
-// 1) 正文参数名（2026-11-27）：leto_moment_comment 要 text，他写 content；
-//    leto_island_say 要 text，他写 content / message。JSON-RPC 回 -32602 抛错，
-//    run-actions 一吞就是 null。这里把正文挪进 text，**并把原来那个键删掉**。
-//    2026-11-29 16:42 那次就是只搬不删：args 里同时有 content 和 text，Leto 不认。
-// 2) 同一条评论不重复回（2026-11-27）。
-// 3) 同一句话不重复说（2026-11-29）：账本记发成功的那几句，按工具+渠道分；
-//    45 分钟内字面重合 0.86 以上就不发，递回去让他换话题。跨轮、跨字段名都管。
-//    leto_send_voice 也算说话——同一句先打字再录音，一样拦。
-//
-// 只认 Leto 的工具，别的 server 原样放行。
+// 1) 正文参数名：评论/岛上说话/私聊/群发言的正文都叫 text。他常写成 content / message，
+//    JSON-RPC 回 -32602 抛错，run-actions 一吞就是 null。这里搬进 text，并把多余键删干净
+//    （只搬不删的话 args 里两个键都在，Leto 不认—— 2026-11-29 16:42 那次就是这么没发出去）。
+// 2) 同一条评论不重复回。
+// 3) 同一句话不重复说：按「同一个标签」分桶，最近 30 条 / 两小时内重合一半就毙掉。
+//    小满 11-30：「在 leto public 就看 leto/public 最近…条有没有相似的」。
+//    阈值默认 0.5（.env 的 LETO_REPEAT_SIMILAR 可改，1 或以上关掉）。
+// 4) 发成功的话写进 conversation_log，source 用上面那四个标签之一。
+//    以前只写在内部账本里，log 里一行没有，"他说过什么"就查不到。
 
 import fs from 'fs';
 import path from 'path';
+import { addConversationMessage } from './state.js';
 
 const COMMENT_TOOL = 'leto_moment_comment';
+const AI_NAME = process.env.AI_DISPLAY_NAME || '允朔';
 
 const LEDGER_PATH =
   process.env.LETO_COMMENT_LEDGER || path.join(process.cwd(), 'data', 'leto-comment-ledger.json');
 const SAID_PATH =
   process.env.LETO_SAID_LEDGER || path.join(process.cwd(), 'data', 'leto-said-ledger.json');
 
-// 回复过的那条评论 7 天内不再回；顶楼评论按 30 分钟算。
 const REPLY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TOPLEVEL_TTL_MS = 30 * 60 * 1000;
 
-// 同一句话多久之内算重复。.env 的 LETO_REPEAT_TTL_MINUTES 可改，不填 45 分钟。
+// 同一句话多久之内算重复。
 const SAY_TTL_MS = (() => {
   const n = Number(String(process.env.LETO_REPEAT_TTL_MINUTES ?? '').trim());
-  return Number.isFinite(n) && n > 0 ? n * 60 * 1000 : 45 * 60 * 1000;
+  return Number.isFinite(n) && n > 0 ? n * 60 * 1000 : 120 * 60 * 1000;
 })();
 
-// 字面重合到多少算同一句。0.75 更严，1 或以上关掉这道。
+// 字面重合到多少算同一句。默认 0.5（小满 11-30 定的），1 或以上关掉。
 const SAY_SIMILAR = (() => {
   const n = Number(String(process.env.LETO_REPEAT_SIMILAR ?? '').trim());
-  return Number.isFinite(n) && n > 0 && n <= 1 ? n : 0.86;
+  return Number.isFinite(n) && n > 0 && n <= 1 ? n : 0.5;
 })();
 
-// 太短的不比：「嗯」「在」这种撞上是正常的。
-const SAY_MIN_CHARS = 12;
+// 同一个标签下往回看多少条。
+const SAY_LOOKBACK = 30;
 
-// 哪几把是「真说出口了」。读消息、看岛、干活不算——重复的是话，不是动作。
-// 2026-11-29：补上 leto_send_voice（Leto 现在是 56 把，语音那把以前漏在这里）。
+// 太短的不比：「嗯」「在」这种撞上是正常的。
+const SAY_MIN_CHARS = 8;
+
 const SPEAK_TOOLS = new Set([
   'leto_island_say',
   'leto_reply',
@@ -54,8 +55,6 @@ const SPEAK_TOOLS = new Set([
   'leto_send_voice',
 ]);
 
-// 正文可能被写错到这几个键上。搬进 text 之后一定要删——
-// Leto 那边多一个不认识的键就不收。
 const TEXT_ALIASES = ['message', 'content', 'words', 'utterance', 'say'];
 
 function readJson(file) {
@@ -76,16 +75,12 @@ function writeJson(file, data) {
   }
 }
 
-// ---------- 评论：同一条不重复回 ----------
-
 function commentKey(args) {
   const moment = String(args?.moment_id ?? '').trim();
   if (!moment) return null;
   const reply = String(args?.reply_to_comment_id ?? '').trim();
   return reply ? `${moment}|${reply}` : `${moment}|*`;
 }
-
-// ---------- 说话：同一句不重复说 ----------
 
 function normalize(s) {
   return String(s ?? '')
@@ -102,19 +97,20 @@ function similarity(a, b) {
   return hit / (x.size + y.size - hit);
 }
 
-// 不同渠道各自记账：岛上说一句、回头又在群里说一遍，那是两个地方的人。
-function speakKey(tool, args) {
+// 这句话是哪个标签下说的。日志里就按这个分，去重也按这个分：
+// 在岛上说一句、回头又在群里说一遍，那是两个地方的人，不算重复。
+function speakSource(tool, args) {
   const a = args && typeof args === 'object' ? args : {};
-  const conv = String(a.conversation_id ?? '').trim();
-  const level = a.private === true ? 'priv' : 'open';
-  return `${tool}|${conv || '-'}|${level}`;
+  if (tool === 'leto_island_say') return a.private === true ? 'leto/private' : 'leto/public';
+  if (tool === 'leto_moment_comment' || tool === 'leto_moment_post') return 'leto/moment';
+  if (tool === 'leto_blind_answer') return 'leto/game';
+  if (tool === 'leto_send_voice') return a.private === true ? 'leto/private' : 'leto/group';
+  return 'leto/group';
 }
 
-// 把正文从别名键搬到 text，并把别名删干净。blind_answer 的正文就叫 answer，不动。
 function fixText(tool, args) {
   const a = { ...(args && typeof args === 'object' && !Array.isArray(args) ? args : {}) };
   if (tool === 'leto_blind_answer') return a;
-
   const hasText = typeof a.text === 'string' && a.text.trim();
   if (!hasText) {
     const hit = TEXT_ALIASES.find((k) => typeof a[k] === 'string' && a[k].trim());
@@ -123,7 +119,6 @@ function fixText(tool, args) {
       a.text = a[hit];
     }
   }
-  // 无论 text 是不是本来就有，这些多出来的键都要删：Leto 不收不认识的字段。
   for (const k of TEXT_ALIASES) delete a[k];
   return a;
 }
@@ -150,12 +145,11 @@ function recentSimilar(tool, args, text) {
   const norm = normalize(text);
   if (Array.from(norm).length < SAY_MIN_CHARS) return null;
 
-  const key = speakKey(tool, args);
-  const ledger = readJson(SAID_PATH);
-  const rows = Array.isArray(ledger[key]) ? ledger[key] : [];
+  const tag = speakSource(tool, args);
+  const rows = Array.isArray(readJson(SAID_PATH)[tag]) ? readJson(SAID_PATH)[tag] : [];
   const since = Date.now() - SAY_TTL_MS;
-  for (const row of rows) {
-    if (!row || typeof row.ts !== 'number' || row.ts < since) continue;
+  const recent = rows.filter((r) => r && typeof r.ts === 'number' && r.ts >= since).slice(-SAY_LOOKBACK);
+  for (const row of recent) {
     if (typeof row.n !== 'string' || !row.n) continue;
     if (similarity(row.n, norm) >= SAY_SIMILAR) return { ts: row.ts, text: row.t ?? '' };
   }
@@ -166,29 +160,36 @@ function rememberSaid(tool, args, text) {
   if (!SPEAK_TOOLS.has(tool)) return;
   const norm = normalize(text);
   if (!norm) return;
-  const key = speakKey(tool, args);
+  const tag = speakSource(tool, args);
   const ledger = readJson(SAID_PATH);
-  const rows = Array.isArray(ledger[key]) ? ledger[key] : [];
+  const rows = Array.isArray(ledger[tag]) ? ledger[tag] : [];
   const cutoff = Date.now() - Math.max(SAY_TTL_MS, 24 * 60 * 60 * 1000);
   const kept = rows.filter((r) => r && typeof r.ts === 'number' && r.ts >= cutoff);
   kept.push({ ts: Date.now(), n: norm.slice(0, 240), t: text.slice(0, 80) });
-  ledger[key] = kept.slice(-20);
+  ledger[tag] = kept.slice(-SAY_LOOKBACK * 2);
   writeJson(SAID_PATH, ledger);
 }
 
-// ---------- 对外 ----------
+// 发成功的这句写进 conversation_log，标签用 speakSource。
+// 失败被 swallowed 也不报：写日志不该拖住他说话。
+function logSpoken(tool, args, text) {
+  if (!text) return;
+  try {
+    addConversationMessage(AI_NAME, text, speakSource(tool, args));
+  } catch (err) {
+    console.error('leto-comment-guard: 写 conversation_log 失败', err.message);
+  }
+}
 
-// 返回 { args: 整理后的参数, blocked: 要不要拦, reason: 拦下时给他看的话 }
+// 返回 { args, blocked, reason }
 export function prepareLetoComment(tool, args) {
   const name = String(tool ?? '').trim();
   let fixed = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {};
 
-  // 1) 正文参数名。
   if (name === COMMENT_TOOL || SPEAK_TOOLS.has(name)) {
     fixed = fixText(name, fixed);
   }
 
-  // 2) 同一条评论不重复回。
   if (name === COMMENT_TOOL) {
     const isReply = Boolean(String(fixed.reply_to_comment_id ?? '').trim());
     const key = commentKey(fixed);
@@ -204,18 +205,17 @@ export function prepareLetoComment(tool, args) {
     }
   }
 
-  // 3) 同一句话不重复说。
   const text = speakText(name, fixed);
   if (text) {
     const near = recentSimilar(name, fixed, text);
     if (near) {
       const snip = near.text ? `：「${near.text}…」` : '';
-      console.log(`leto-comment-guard: 这句和 ${when(near.ts)} 说过的那句几乎一样，没发`);
+      console.log(`leto-comment-guard: 「${speakSource(name, fixed)}」里这句和 ${when(near.ts)} 说过的太像，没发`);
       return {
         args: fixed,
         blocked: true,
-        reason: `这句没发出去——和你 ${when(near.ts)} 在这儿说的那句几乎一模一样${snip}。
-同一件事说过就够了，换个话题、换个人、或者去做点什么；没新的要说就给 null。`,
+        reason: `这句没发出去——和你 ${when(near.ts)} 在同一个地方说的那句太像了${snip}。
+同一件事说过就够了。换个话题、换个人、或者去做点什么；没新的要说就给 null。`,
       };
     }
   }
@@ -223,7 +223,6 @@ export function prepareLetoComment(tool, args) {
   return { args: fixed, blocked: false };
 }
 
-// 发成功了才记账。失败了不记，下次还能重来。
 export function recordLetoComment(tool, args, result) {
   if (!result || result.isError) return;
   const name = String(tool ?? '').trim();
@@ -243,5 +242,8 @@ export function recordLetoComment(tool, args, result) {
   }
 
   const text = speakText(name, args);
-  if (text) rememberSaid(name, args, text);
+  if (text) {
+    rememberSaid(name, args, text);
+    logSpoken(name, args, text);
+  }
 }
