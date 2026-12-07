@@ -365,7 +365,6 @@ function renderFavoritesPage() {
     <h1 class="title">我的收藏</h1>
     <p class="subtitle">${rows.length ? `${rows.length} 条` : 'Collected'}</p>
   </header>
-  <a class="back-link" href="/moments">‹ 回到动态</a>
   ${list}
 </main><script>${VOICE_SCRIPT}${CHROME_SCRIPT}</script></body>
 </html>`;

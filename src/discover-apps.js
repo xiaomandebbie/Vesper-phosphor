@@ -135,8 +135,7 @@ export function renderAppGrid(spots) {
     console.error('discover: 渲染应用网格失败', err.message);
     return '';
   }
-  return `<div class="apps">${html}</div>
-  <p class="apps-hint">长按一个图标可以改名字和图标</p>`;
+  return `<div class="apps">${html}</div>`;
 }
 
 export const APPS_CSS = `

@@ -135,7 +135,7 @@ export function renderAnniversaryCard() {
 
   return `<a class="anniv${bg ? ' has-bg' : ''}" href="${PREFIX}"${bg ? ` style="background-image:url('${bg}')"` : ''} aria-label="${escapeHtml(foot)}，点开改日子和背景图">
     <span class="anniv-inner">
-      <span class="anniv-label" aria-hidden="true">TOGETHER · ${escapeHtml(a.label)}</span>
+      <span class="anniv-label" aria-hidden="true">${escapeHtml(a.label)}</span>
       <span class="anniv-faces">${faceHtml('assistant')}<i class="anniv-heart" aria-hidden="true">\u2661</i>${faceHtml('user')}</span>
       <span class="anniv-num" aria-hidden="true">${big}</span>
       <span class="anniv-foot">${foot}</span>

@@ -66,7 +66,9 @@ function whenLabel(ms, now) {
   return t.slice(0, 10) === formatDateTime(now).slice(0, 10) ? t.slice(11) : t.slice(5);
 }
 
-// 上次唤醒、下次唤醒、自主唤醒（TA 自己约的精确唤醒里最早那次）
+// 首屏只留「下次唤醒」一件事。上次唤醒和自主唤醒是排查用的，
+// 三个键值并要求用户每次都在上面读一遍，压掉了下面真正的内容。
+// 它们仍然留在 title 里，需要时悬停/长按能看到。
 function renderWakeLine() {
   let w;
   try {
@@ -83,16 +85,8 @@ function renderWakeLine() {
   else if (w.nextAt <= now) next = '马上';
   else next = whenLabel(w.nextAt, now);
   const self = w.selfAt ? whenLabel(w.selfAt, now) : '没有约';
-  const selfTitle = w.selfAt && w.selfNote ? `${nameOf('assistant')}留的话：${w.selfNote}` : '';
-  const items = [
-    ['上次唤醒', last, ''],
-    ['下次唤醒', next, ''],
-    ['自主唤醒', self, selfTitle],
-  ];
-  return `<p class="wake-line">${items
-    .map(([k, v, title]) =>
-      `<span class="wake-item"${title ? ` title="${escapeHtml(title)}"` : ''}><span class="wake-k">${k}</span> ${escapeHtml(v)}</span>`)
-    .join('<span class="wake-sep" aria-hidden="true">·</span>')}</p>`;
+  const detail = `上次唤醒 ${last} · 自主唤醒 ${self}${w.selfAt && w.selfNote ? ` · ${nameOf('assistant')}留的话：${w.selfNote}` : ''}`;
+  return `<p class="wake-line" title="${escapeHtml(detail)}">下次唤醒 ${escapeHtml(next)}</p>`;
 }
 
 const STYLE = `
@@ -120,11 +114,8 @@ const STYLE = `
   .mood-num { font-family: Georgia, "Times New Roman", serif; font-size: 15px; color: var(--accent); }
   .mood-sep { color: var(--gold); }
   .mood-more { margin-left: 6px; color: var(--gold); font-size: 12px; white-space: nowrap; }
-  .wake-line { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 6px; width: fit-content;
-    max-width: 92%; margin: 12px auto 0; padding: 3px 12px; font-size: 12px; line-height: 1.6; font-style: italic;
-    color: var(--place); background: #ffffff; border: 1px solid var(--activity); border-radius: 999px; }
-  .wake-k { font-weight: 600; }
-  .wake-sep { color: var(--activity); }
+  .wake-line { margin: 10px auto 0; font-size: 12px; line-height: 1.6; letter-spacing: 0.06em;
+    color: var(--place); text-align: center; }
   a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 `;
@@ -150,7 +141,6 @@ export function registerHomeRoutes(app, { requireBasicAuth }) {
       const top = await getTopDrives();
       res.send(layout(`<header class="hero">
         <h1 class="title">晨暮星</h1>
-        <p class="subtitle" lang="en">Vesper<span aria-hidden="true">✨</span><span class="sr-only"> </span>Phosphor</p>
         ${renderWakeLine()}
         ${renderAnniversaryCard()}
         ${renderMoodLine(currentMood(), top)}
@@ -160,7 +150,6 @@ export function registerHomeRoutes(app, { requireBasicAuth }) {
       // 情绪读不到也要把标题摆出来，不要整页 500
       res.send(layout(`<header class="hero">
         <h1 class="title">晨暮星</h1>
-        <p class="subtitle" lang="en">Vesper<span aria-hidden="true">✨</span><span class="sr-only"> </span>Phosphor</p>
       </header>`));
     }
   });

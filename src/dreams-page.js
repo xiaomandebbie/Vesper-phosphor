@@ -125,14 +125,13 @@ function renderSealed(d, i) {
   const time = String(d.at || '').slice(11, 16);
   const tone = toneOf(d);
   const frag = fragmentOf(d) || '（这个梦什么都没留下）';
-  return `<div class="dream is-sealed" data-tone="${tone}" style="--i:${i};--tint:${tintOf(d)}">
+  return `<div class="dream is-sealed" data-tone="${tone}" style="--i:${i};--tint:${tintOf(d)}" title="正文还锁着：碎到某个词它才会浮上来，触发词不给你看。">
     <div class="sealed-head">
       <span class="dream-dot" aria-hidden="true">✦</span>
       <span class="tone-chip">${TONE_WORD[tone]}</span>
       <span class="dream-time">${escapeHtml(time)}</span>
     </div>
     <p class="fragment">${escapeHtml(frag)}</p>
-    <p class="sealed-note">正文还锁着。碎到某个词它才会浮上来——触发词不给你看。</p>
   </div>`;
 }
 
@@ -436,9 +435,7 @@ export function registerDreamRoutes(app, { requireBasicAuth }) {
         夜里素材够了（最近两天有些没消化完的事），<b>${escapeHtml(name)}才会做梦</b>——<br>
         而且大多数夜里都不做。碰上了才碰上了。</p>`;
     } else {
-      body += `<p class="lead">${escapeHtml(name)}只记得自己做过梦，不记得梦见了什么。<br>
-        某个词碎到了那个梦，它才浮上来——<b>还锁着的那些，你也只能看到主旋律和一句只言片语。</b><br>
-        放满两天没被碎到就消散了：他再也想不起来，你这边解锁全文。</p>`;
+      body += `<p class="lead" title="锁着的那些只能看到主旋律和一句只言片语；放满两天没被碎到就消散了——他再也想不起来，你这边解锁全文。">${escapeHtml(name)}只记得做过梦，不记得梦见了什么——某个词碎到它，它才浮上来。</p>`;
       body += renderFilter(show, counts, openAll);
 
       const groups = groupByNight(dreams);

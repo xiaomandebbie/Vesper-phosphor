@@ -76,15 +76,13 @@ function renderMode() {
       : mode === 'low-frequency'
         ? '低频（间隔会拉长）'
         : '正常';
-  // silent 是人工开关，页面上不给按——轻易点到就等于从他的世界里消失
-  const hint =
-    mode === 'silent'
-      ? '现在是暂停状态，要恢复得用接口（POST /wake/mode）。'
-      : '他自己也能调这个。暂停（silent）只留给接口，这里不放按钮。';
+  // silent 是人工开关，页面上不给按——轻易点到就等于从他的世界里消失。
+  // 说明只在真的停在 silent 时才出现，平时这一行就是名字加状态。
+  const hint = mode === 'silent' ? '停用了，要恢复得走接口' : '';
   return `<div class="row flat">
     <div class="row-in">
       <span class="row-name">唤醒节律</span>
-      <span class="row-what">${hint}</span>
+      ${hint ? `<span class="row-what">${hint}</span>` : ''}
     </div>
     <span class="row-val">${label}</span>
   </div>`;

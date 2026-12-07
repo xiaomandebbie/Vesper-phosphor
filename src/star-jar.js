@@ -267,7 +267,7 @@ function renderMineToday(mine, userName) {
         <textarea id="mine-new" name="content" rows="3" maxlength="${MAX_MINE_CHARS}" required
           placeholder="写下来，放进罐子"></textarea>
         <button type="submit">放进罐子 ✦</button>
-        <p class="mine-note">一天一颗，但你这颗随时能改、能删。${escapeHtml(userName)}的星星是四角的光</p>
+        <p class="mine-note">一天一颗，随时能改、能删。</p>
       </form>
     </section>`;
   }
@@ -304,7 +304,7 @@ function renderStar(s, names) {
         <span class="star-reply-when">${escapeHtml(formatDateTime(s.reply_ts))}</span>
       </div>`
     : mine
-      ? `<p class="star-waiting">还没被摘。${escapeHtml(names.ta)}下次醒来会看到它，回不回由它自己定。</p>`
+      ? ''
       : `<form class="star-form" method="post" action="/moments/star-jar/${s.id}/reply">
           <label class="sr-only" for="r${s.id}">回这颗星星</label>
           <textarea id="r${s.id}" name="reply" rows="3" maxlength="${MAX_REPLY_CHARS}" required
@@ -313,10 +313,9 @@ function renderStar(s, names) {
         </form>`;
   return `<details class="star${picked ? ' picked' : ''}${mine ? ' is-mine' : ''}" id="s${s.id}">
     <summary>
-      <span class="star-mark" aria-hidden="true">${mine ? '✦' : picked ? '★' : '☆'}</span>
+      <span class="star-mark" role="img" aria-label="${picked ? '已摘' : '未摘'}">${mine ? '✦' : picked ? '★' : '☆'}</span>
       <span class="star-who">${escapeHtml(whose)}</span>
       <span class="star-day">${escapeHtml(formatDateTime(s.ts))}</span>
-      <span class="star-tag">${picked ? '已摘' : '未摘'}</span>
     </summary>
     <div class="star-body">
       <p class="star-said">${escapeHtml(s.content)}</p>
@@ -507,7 +506,6 @@ function renderStarJarPage() {
     <h1 class="title">星星罐</h1>
     <p class="subtitle">${stars.length ? `${stars.length} 颗` : 'Star Jar'}</p>
   </header>
-  <a class="back-link" href="/moments">‹ 回到动态</a>
   <section class="jar-wrap">
     ${jar}
     <p class="jar-hint">${hint}</p>

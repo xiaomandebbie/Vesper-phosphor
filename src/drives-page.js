@@ -122,38 +122,16 @@ function renderGroup(g, status, neutral) {
     .join('');
   return `<section class="group g-${g.key}" aria-labelledby="g-${g.key}-title">
     <div class="group-head">
-      <h2 id="g-${g.key}-title" class="group-title"><span class="en" lang="en">${g.en}</span><span class="zh">${g.zh}</span></h2>
+      <h2 id="g-${g.key}-title" class="group-title">${g.zh}</h2>
       <span class="group-bar" aria-hidden="true"><span class="fill" style="width:${score}%"></span></span>
       <span class="group-score"><span class="sr-only">整体 </span>${score}</span>
     </div>
-    <ul class="dims">${rows}</ul>
+    <ul class="dims" title="✦ 是平常的样子；数字旁边的 + / − 是和上一次比">${rows}</ul>
   </section>`;
 }
 
-// 最强烈的三项（疲惫不算）
-function renderHighlights(d) {
-  const top = Object.keys(LABELS)
-    .filter((k) => k !== 'fatigue')
-    .map((k) => ({ k, v: pct(d[k]) }))
-    .sort((a, b) => b.v - a.v)
-    .slice(0, 3);
-  const items = top
-    .map(
-      (t, i) => `<li class="hl g-${GROUP_OF[t.k]}">
-        <span class="hl-star" aria-hidden="true">${i === 0 ? '★' : '✦'}</span>
-        <span class="hl-name">${LABELS[t.k]}</span>
-        <span class="hl-val">${t.v}</span>
-        ${i === 0 ? '<span class="hl-tag">最强烈</span>' : ''}
-      </li>`
-    )
-    .join('');
-  return `<section class="card" aria-labelledby="hl-title">
-    <h2 id="hl-title" class="section-title">此刻最明显的</h2>
-    <ul class="highlights">${items}</ul>
-  </section>`;
-}
-
-// 一阵临时的小情绪、积压的渴望。都没有就不出这一行
+// 最强烈的三项不再单开一块：下面五组本来就是同一批数字，
+// 同一屏把同样的东西读两遍，反而把真正的分组压下去了。
 function renderExtras(status) {
   const chips = [];
   if (status.whim?.active) chips.push(status.whim.pool === 'positive' ? '✧ 忽然有点小雀跃' : '✧ 忽然有点小低落');
@@ -295,14 +273,13 @@ function renderPage({ status, config, error }) {
   const staleNote = status.stale
     ? `<div class="card notice" role="status">这份心绪已经 ${ageMin} 分钟没更新了，Drivesoid 可能卡住了（pm2 logs drivesoid 看一下）。</div>`
     : '';
-  const legend = `<p class="legend"><span class="legend-star" aria-hidden="true">✦</span> 是${escapeHtml(AI_NAME)}平常的样子；数字旁边的 + / − 是和上一次（大约 2.5 分钟前）比。</p>`;
+  // 图例不再单独占一行：✦ 和 + / − 的含义挂在每组列表的 title 上，
+  // 需要时悬停/长按能看到，不占首屏。
   return layout(
     PAGE_TITLE,
     `${renderHero(status)}
     ${staleNote}
-    ${renderHighlights(status.display)}
     ${renderExtras(status)}
-    ${legend}
     ${GROUPS.map((g) => renderGroup(g, status, neutral)).join('')}`
   );
 }
