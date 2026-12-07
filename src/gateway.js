@@ -67,6 +67,11 @@ routingTable['aru-chat'] = clientUpstream;
 // 它会把时间天气拼进 user 消息，走 aru-chat 就被记成小满说了话。
 routingTable['uranus'] = { ...clientUpstream, source: 'uranus' };
 
+// DSH 专用：上游和 aru-chat 完全一样，只把记进 log 的来源固定成 dsh。
+// 这样 conversation_log 里能分出「这句是在 DSH 说的」，注入到别的端时也带 [dsh]。
+// source 仍然是 client，所以照常记录、照常走 cross-front 补差。
+routingTable['dsh'] = { ...clientUpstream, conversationSource: 'dsh' };
+
 function requireGatewayAuth(req, res, next) {
   const auth = req.headers['authorization'];
   const key = auth?.startsWith('Bearer ') ? auth.slice(7) : null;
@@ -401,7 +406,7 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
   })();
   if (_isUranusJudge) console.log('gateway: Uranus 问小时数，这轮不记进 conversation_log');
   const recordConversation = route.source === 'client' && !_isUranusJudge;
-  const conversationSource = conversationSourceOf(req);
+  const conversationSource = route.conversationSource ?? conversationSourceOf(req);
   if (recordConversation) recordUserMessage(req.body.messages, conversationSource);
 
   let messages = route.injectSharedContext

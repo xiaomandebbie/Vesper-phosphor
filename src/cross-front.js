@@ -34,20 +34,26 @@ import { formatDateTime } from './wall-time.js';
 
 const USER_NAME = process.env.USER_DISPLAY_NAME || 'user';
 
-// 往回看几条 conversation_log。.env 的 CROSS_FRONT_LOOKBACK 可改，不填 40。
+// 往回看几条 conversation_log。.env 的 CROSS_FRONT_LOOKBACK 可改，不填 = 全部。
 const LOOKBACK = (() => {
   const n = Number(String(process.env.CROSS_FRONT_LOOKBACK ?? '').trim());
-  return Number.isInteger(n) && n > 0 ? n : 40;
+  return Number.isInteger(n) && n > 0 ? n : 100000;
 })();
 
-// 最多补几条。不填 12，填 0 关掉整个模块。
+// 最多补几条：不填 = 不限；填 0 = 关掉整个模块；正整数 = 上限。
 const MAX_INJECT = (() => {
   const raw = String(process.env.CROSS_FRONT_MAX ?? '').trim();
+  if (!raw) return Infinity;
   const n = Number(raw);
-  return raw && Number.isInteger(n) && n >= 0 ? n : 12;
+  return Number.isFinite(n) && n >= 0 ? n : Infinity;
 })();
 
-const MAX_CHARS = 300;   // 每条补进去的字数上限
+// 每条补进去的字数上限：不填 = 不截断（0 也是不截断）。
+// .env 的 CROSS_FRONT_MAX_CHARS 可以设一个正整数把单条压短。
+const MAX_CHARS = (() => {
+  const n = Number(String(process.env.CROSS_FRONT_MAX_CHARS ?? '').trim());
+  return Number.isFinite(n) && n > 0 ? n : 0;
+})();
 const MATCH_CHARS = 20;  // 拿开头几个字去比对
 
 const FALLBACK_PREFIX = '（这一轮只留下了思考，没说出口）';
@@ -84,12 +90,48 @@ function clientText(messages) {
   return normalize(parts.join('\n'));
 }
 
+// leto/* 的行（岛上私聊、公聊、语音、动态评论，公聊里还有别人说话）沿用原来的限制：
+// 最多 12 条、每条截到 300 字——这两个数就是放开之前全局用的那两个，不要跟着 aru / dsh 一起放开。
+// CROSS_FRONT_LETO_MAX=0 可以彻底不补 leto；CROSS_FRONT_LETO_CHARS 可以改单条字数。
+const LETO_MAX = (() => {
+  const raw = String(process.env.CROSS_FRONT_LETO_MAX ?? '').trim();
+  if (!raw) return 12;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 12;
+})();
+
+const LETO_CHARS = (() => {
+  const raw = String(process.env.CROSS_FRONT_LETO_CHARS ?? '').trim();
+  if (!raw) return 300;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 300;
+})();
+
+const isLeto = (row) => String(row?.source ?? '').startsWith('leto/');
+
+// 每行带上来源，让模型知道这句是在哪儿说的。
+// leto/* 的种类太多（私聊、公聊、语音、动态评论），一律压成 [leto]；
+// 其他照原样（aru、dsh、heartbeat/chat…）。
+function sourceTag(row) {
+  const s = String(row?.source ?? '').trim();
+  if (!s) return '';
+  return s.startsWith('leto/') ? 'leto' : s;
+}
+
+function dropLetoBeyondCap(rows) {
+  if (LETO_MAX === 0) return rows.filter((r) => !isLeto(r));
+  const leto = rows.filter(isLeto);
+  if (leto.length <= LETO_MAX) return rows;
+  const keep = new Set(leto.slice(-LETO_MAX).map((r) => `${r.ts}|${r.content}`));
+  return rows.filter((r) => !isLeto(r) || keep.has(`${r.ts}|${r.content}`));
+}
+
 export function elsewhereBlock(messages) {
-  if (!MAX_INJECT) return null;
+  if (MAX_INJECT === 0) return null;
 
   let rows;
   try {
-    rows = getRecentConversation(LOOKBACK);
+    rows = dropLetoBeyondCap(getRecentConversation(LOOKBACK));
   } catch (err) {
     console.error('cross-front: 读不到 conversation_log，这轮不补:', err.message);
     return null;
@@ -107,11 +149,16 @@ export function elsewhereBlock(messages) {
   }
   if (!missing.length) return null;
 
-  const picked = missing.slice(-MAX_INJECT);
+  const picked = Number.isFinite(MAX_INJECT) ? missing.slice(-MAX_INJECT) : missing;
+  console.log(`cross-front: 补了 ${picked.length} 条别处说过的话`);
   const lines = picked.map((r) => {
     const who = r.speaker === USER_NAME ? '她' : '你';
     const when = formatDateTime(r.ts).slice(5, 16);
-    return `[${when}] ${who}: ${clipText(String(r.content ?? '').trim(), MAX_CHARS)}`;
+    const body = String(r.content ?? '').trim();
+    // leto 的行还是按 300 字截；其他行不截
+    const limit = isLeto(r) ? LETO_CHARS : MAX_CHARS;
+    const tag = sourceTag(r);
+    return `[${when}] ${who}${tag ? `[${tag}]` : ''}: ${limit > 0 ? clipText(body, limit) : body}`;
   });
 
   return toWellFormed(
@@ -145,7 +192,6 @@ export function injectElsewhere(messages) {
     } else {
       return messages;
     }
-    console.log('cross-front: 补了别处说过的话');
     return out;
   }
   return messages;

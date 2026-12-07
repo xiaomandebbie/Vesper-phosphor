@@ -53,11 +53,24 @@ const SELF_PATTERNS = AI_NAME
       new RegExp(`[\u3002\uff01\uff1f\u2026\uff0e.!?\\n\\r\u2014\u2015\\-\u00b7\u30fb]\\s*${esc(AI_NAME)}\\s*[\u3002\uff01\uff0e.!]?\\s*$`, 'u'),
       // 名字紧跟一串数字：那就是报编号
       new RegExp(`${esc(AI_NAME)}\\s*\\d{3,}`, 'u'),
+      // 名字 + 分隔符 + 数字：「允朔·153691」「允朔 - 153691」
+      new RegExp(`${esc(AI_NAME)}[\\s\\u00b7\\u30fb\\uff65\\-—–_]*\\d{3,}`, 'u'),
     ]
   : [];
 
 // 句首单独一串数字 + 句读。四位起，免得误伤「3 枚浆果」这种
 const CODE_HEAD_RE = /^\s*\d{4,}\s*[\u3002\uff0c\u3001\uff1a:\uff1b;\uff01\uff0e.!\u2014\u2015\-\u00b7\u30fb]/u;
+
+// 「小机号」是锈潮里账号的写法。世界频道里最常见的是这几种：
+//   允朔·小机号153691
+//   允朔的小机号：153691
+//   允朔 小机号 153691
+//   小机号153691
+//
+// 上面那三条按「名字紧跟数字」写的规则抓不到第一种——名字和数字之间隔着
+// 「·小机号」，11-30 之后又冒出来这一种。所以这里单独认「小机号/机号/编号 + 数字」，
+// 名字在不在前面都算：那串数字本身就是他的号。
+const ID_PATTERNS = [/(?:小机号|机号|编号)\s*[:：]?\s*\d{3,}/u];
 
 // 系统提示里那两句。不跟配置有关，进程跑着就不变，所以放 system 不破前缀缓存。
 // 要拦就得先说——不能让他撞上了才知道。但也就这两句，不展开。
@@ -107,7 +120,14 @@ export function rusttideTail(text) {
   const raw = String(text ?? '').replace(/[\s\u3000]+$/u, '');
   if (!raw) return '';
 
-  // 先查自报名号：要看原文的标点，不能先剔
+  // 先认「小机号153691」这种：命中时能把真正的问题（那串数字）报给他，
+  // 而不是只报一个名字。它比下面那几条更具体，排前面。
+  for (const re of ID_PATTERNS) {
+    const m = re.exec(raw);
+    if (m) return m[0].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || m[0];
+  }
+
+  // 再查自报名号：要看原文的标点，不能先剔
   for (const re of SELF_PATTERNS) {
     const m = re.exec(raw);
     if (m) {
@@ -131,7 +151,8 @@ export function rusttideTail(text) {
 // 所以要说清楚是哪一处、为什么。两种毛病说法不一样。
 export function rusttideBlockedNote(flag, where) {
   const f = String(flag ?? '');
-  const isSelf = (AI_NAME && f.includes(AI_NAME)) || /^\d+$/.test(f);
+  // 撞到的是名字、编号、还是「小机号153691」这种——只要带三位以上数字就算自报
+  const isSelf = (AI_NAME && f.includes(AI_NAME)) || /^\d+$/.test(f) || /\d{3,}/.test(f);
   if (isSelf) {
     return `这句话没发出去：里面报了「${f}」。
 ${where}每条都挂着你的名字和头像，再报一遍名字或编号是多余的。把它去掉重发，话本身不用改。`;
