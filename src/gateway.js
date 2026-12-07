@@ -24,6 +24,17 @@ const GATEWAY_API_KEY = process.env.GATEWAY_API_KEY;
 const USER_NAME = process.env.USER_DISPLAY_NAME || 'user';
 const AI_NAME = process.env.AI_DISPLAY_NAME || 'assistant';
 
+// 这一轮该记成哪个来源。
+//
+// chat / aru-chat 两条线路三个前端都在用：Aru、自建 /app、Aru 桥。
+// 光看请求分不出来，所以让前端自己带 X-Vesper-Source 头说清楚；
+// 没带就用 CONVERSATION_SOURCE_DEFAULT，默认 aru。
+function conversationSourceOf(req) {
+  const header = String(req.headers['x-vesper-source'] ?? '').trim();
+  if (header) return header.slice(0, 48);
+  return String(process.env.CONVERSATION_SOURCE_DEFAULT ?? 'aru').trim() || 'aru';
+}
+
 const decideUpstream = {
   baseURL: process.env.DECIDE_UPSTREAM_BASE_URL || 'https://api.deepseek.com',
   apiKey: process.env.DECIDE_UPSTREAM_API_KEY || process.env.DEEPSEEK_API_KEY,
@@ -52,6 +63,9 @@ const routingTable = {
 
 // 旧名字兼容：以前这个路由叫 aru-chat。已经配好的客户端不用改。
 routingTable['aru-chat'] = clientUpstream;
+// Uranus 专用（2026-11-11）：上游同 aru-chat，但不记对话。
+// 它会把时间天气拼进 user 消息，走 aru-chat 就被记成小满说了话。
+routingTable['uranus'] = { ...clientUpstream, source: 'uranus' };
 
 function requireGatewayAuth(req, res, next) {
   const auth = req.headers['authorization'];
@@ -109,7 +123,7 @@ function drivesContext() {
 // messages 里 role=user 是对方说的，role=assistant 是这一侧说的。
 // assistant 那条不在这里记——由响应侧统一补，免得同一句话落两遍。
 // 工具循环里最后一条是 role=tool，这里会直接跳过，不会把工具结果当成对方说的话。
-function recordUserMessage(messages) {
+function recordUserMessage(messages, source) {
   if (!Array.isArray(messages) || !messages.length) return;
   const last = messages[messages.length - 1];
   if (!last || last.role !== 'user') return;
@@ -117,7 +131,7 @@ function recordUserMessage(messages) {
   if (!cleaned) return;
   const context = isDrivesEnabled() ? drivesContext() : [];
   try {
-    addConversationMessage(USER_NAME, cleaned);
+    addConversationMessage(USER_NAME, cleaned, source);
   } catch (err) {
     console.error('gateway: addConversationMessage(user) failed:', err.message);
   }
@@ -377,8 +391,18 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
     return res.status(400).json({ error: { message: `Unknown model "${model}"` } });
   }
 
-  const recordConversation = route.source === 'client';
-  if (recordConversation) recordUserMessage(req.body.messages);
+  // Uranus 问「隔几小时开口」的那一句不是聊天，不记（小满 2026-11-11）。
+  // 否则模型回的 1 / 0.5 会记成允朔说的话，挡住晨暮星的分享。
+  const _isUranusJudge = (() => {
+    const ms = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const last = [...ms].reverse().find((m) => m && m.role === 'user');
+    const c = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content ?? '');
+    return /只回一个数字（小时数）/.test(c);
+  })();
+  if (_isUranusJudge) console.log('gateway: Uranus 问小时数，这轮不记进 conversation_log');
+  const recordConversation = route.source === 'client' && !_isUranusJudge;
+  const conversationSource = conversationSourceOf(req);
+  if (recordConversation) recordUserMessage(req.body.messages, conversationSource);
 
   let messages = route.injectSharedContext
     ? injectSharedContext(req.body.messages)
@@ -393,7 +417,10 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
   // 小酒馆（见 proof-gateway.js）：只管聊天这条线路。
   // 每轮读一次 Proof 状态追在输入末尾；断片期间把那段从模型可见输入里捡掉。
   // 读不到 Proof 就原样转发，只打一行警告——不能把「读不到状态」假装成「没喝酒」。
-  if (recordConversation) {
+  // uranus 线路也要小酒馆和「她正在做的事」（小满 2026-11-11）；问小时数那句不要
+  const _injectForUranus = route.source === 'uranus' &&
+    !(typeof _isUranusJudge !== 'undefined' && _isUranusJudge);
+  if (recordConversation || _injectForUranus) {
     try {
       messages = await applyProof(messages);
     } catch (err) {
@@ -432,7 +459,10 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
     const source = Readable.fromWeb(upstreamRes.body);
 
     // 上游报错（非 2xx）时原样透传，不当成正常回复记录
-    if (!recordConversation || !upstreamRes.ok) {
+    // uranus 线路：他发给她的话要进共享记忆，但 user 那条是 Uranus 拼的，上面没记
+    const recordAssistant = recordConversation ||
+      (route.source === 'uranus' && !(typeof _isUranusJudge !== 'undefined' && _isUranusJudge));
+    if (!recordAssistant || !upstreamRes.ok) {
       source.pipe(res);
       return;
     }
@@ -443,7 +473,7 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
           const trimmed = text.trim();
           if (!trimmed) return;
           try {
-            addConversationMessage(AI_NAME, trimmed);
+            addConversationMessage(AI_NAME, trimmed, conversationSource);
           } catch (err) {
             console.error('gateway: addConversationMessage(assistant) failed:', err.message);
           }

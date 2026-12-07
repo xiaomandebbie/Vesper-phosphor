@@ -119,6 +119,8 @@ const migrations = [
   "ALTER TABLE wake_log ADD COLUMN decision TEXT",
   "ALTER TABLE wake_log ADD COLUMN result TEXT",
   "ALTER TABLE wake_log ADD COLUMN error TEXT",
+  "ALTER TABLE conversation_log ADD COLUMN source TEXT",
+  "ALTER TABLE conversation_archive ADD COLUMN source TEXT",
 ];
 for (const sql of migrations) {
   try {
@@ -321,11 +323,14 @@ export function getForumNotes(limit = 6) {
 }
 
 // 对话记录：由外部聊天前端主动上报，phosphor 拿它算密度、当"最近聊了什么"的真实上下文。
-export function addConversationMessage(speaker, content) {
-  stmt('INSERT INTO conversation_log (ts, speaker, content) VALUES (?, ?, ?)').run(
-    Date.now(),
+// source：哪来的（aru / app / leto/public …）；ts：补录历史时传当时的时间。
+export function addConversationMessage(speaker, content, source = null, ts = null) {
+  const when = Number.isFinite(Number(ts)) && Number(ts) > 0 ? Number(ts) : Date.now();
+  stmt('INSERT INTO conversation_log (ts, speaker, content, source) VALUES (?, ?, ?, ?)').run(
+    when,
     speaker ?? null,
-    content ?? ''
+    content ?? '',
+    source ?? null
   );
 }
 export function getRecentConversation(limit = 20) {
@@ -340,7 +345,7 @@ export function countRecentConversation(windowMs) {
 // 从"最近的对话"里搬出来的原话。平时不读，翻旧账时才查（跳天锚点、按时间回查）。
 
 export function listArchivedConversation(limit = 50) {
-  return stmt('SELECT ts, speaker, content FROM conversation_archive ORDER BY ts DESC, id DESC LIMIT ?')
+  return stmt('SELECT ts, speaker, content, source FROM conversation_archive ORDER BY ts DESC, id DESC LIMIT ?')
     .all(limit)
     .reverse();
 }
@@ -355,7 +360,7 @@ export function searchArchivedConversation(query, limit = 20) {
   const q = String(query ?? '').trim();
   if (!q) return [];
   return stmt(
-    'SELECT ts, speaker, content FROM conversation_archive WHERE content LIKE ? ORDER BY ts DESC, id DESC LIMIT ?'
+    'SELECT ts, speaker, content, source FROM conversation_archive WHERE content LIKE ? ORDER BY ts DESC, id DESC LIMIT ?'
   )
     .all(`%${q}%`, limit)
     .reverse();
@@ -367,7 +372,7 @@ export function getConversationAnchors({ before, since, bucketMs, limit = 8 }) {
   const bucket = Math.max(Number(bucketMs) || 6 * 60 * 60 * 1000, 60 * 1000);
   const end = Number.isFinite(before) ? before : Date.now();
   const start = Number.isFinite(since) ? since : 0;
-  const head = 'SELECT ts, speaker, content FROM';
+  const head = 'SELECT ts, speaker, content, source FROM';
   const rows = [
     ...stmt(`${head} conversation_log WHERE ts < ? AND ts >= ? ORDER BY ts ASC`).all(end, start),
     ...stmt(`${head} conversation_archive WHERE ts < ? AND ts >= ? ORDER BY ts ASC`).all(end, start),
@@ -417,7 +422,7 @@ const pruneConversationLogTx = db.transaction(({ intervalMs, maxAgeMs, keep, arc
   if (now - last < intervalMs) return null;
 
   const doomed = stmt(
-    `SELECT id, ts, speaker, content FROM conversation_log
+    `SELECT id, ts, speaker, content, source FROM conversation_log
      WHERE ts < ?
        AND id NOT IN (SELECT id FROM conversation_log ORDER BY ts DESC, id DESC LIMIT ?)`
   ).all(now - maxAgeMs, keep);
@@ -426,9 +431,9 @@ const pruneConversationLogTx = db.transaction(({ intervalMs, maxAgeMs, keep, arc
   if (doomed.length) {
     if (archive) {
       const insert = stmt(
-        'INSERT INTO conversation_archive (ts, speaker, content, archived_at) VALUES (?, ?, ?, ?)'
+        'INSERT INTO conversation_archive (ts, speaker, content, source, archived_at) VALUES (?, ?, ?, ?, ?)'
       );
-      for (const r of doomed) insert.run(r.ts, r.speaker, r.content, now);
+      for (const r of doomed) insert.run(r.ts, r.speaker, r.content, r.source ?? null, now);
       archived = doomed.length;
       // 归档也不是无底洞：超过保留天数的丢掉（0 = 永久保留）
       if (archiveKeepDays > 0) {
@@ -445,6 +450,18 @@ const pruneConversationLogTx = db.transaction(({ intervalMs, maxAgeMs, keep, arc
 // 到时间了就整理，返回 { deleted, archived }（可能是 0）；还没到时间返回 null。
 export function pruneConversationLogIfDue({ intervalMs, maxAgeMs, keep, archive = true, archiveKeepDays = 180 }) {
   return pruneConversationLogTx.immediate({ intervalMs, maxAgeMs, keep, archive, archiveKeepDays, now: Date.now() });
+}
+
+// 导出语料：conversation_log 和归档合在一起，按时间正序。
+// 小满要把 10-09 起三周的东西喂给 Latent，所以这里连归档一起吐，
+// 不然整理过的那几天在导出里就是空的。
+export function listConversationForExport({ from = 0, to = Number.MAX_SAFE_INTEGER } = {}) {
+  return stmt(
+    `SELECT ts, speaker, content, source FROM conversation_log WHERE ts >= ? AND ts <= ?
+     UNION ALL
+     SELECT ts, speaker, content, source FROM conversation_archive WHERE ts >= ? AND ts <= ?
+     ORDER BY ts ASC`
+  ).all(from, to, from, to);
 }
 
 // 关库。重复调用安全：已关就跳过。

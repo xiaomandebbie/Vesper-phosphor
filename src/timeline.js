@@ -170,6 +170,10 @@ export function describeAction(decision, result) {
       return `自动唤醒：本次未发送推送｜用了 ${j.server}/${j.tool}${cmd}`;
     }
     case 'ombre_brain': {
+      // 写信、登记计划也写回共享时间线；dream 和翻记忆不写，免得刷满。
+      const jx = tryJson(detail);
+      if (jx?.mode === 'letter') return '自动唤醒：本次未发送推送｜留下了一封信：' + short(jx.title || jx.content);
+      if (jx?.mode === 'plan') return '自动唤醒：本次未发送推送｜登记了一件还没做完的事：' + short(jx.content);
       const j = tryJson(detail);
       return j?.mode === 'hold'
         ? `自动唤醒：本次未发送推送｜记下了一条长期记忆：${short(j.title || j.content)}`

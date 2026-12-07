@@ -97,12 +97,17 @@ export const TIER2_KINDS = {
   garden: '花园',
   xiuchao: '锈潮',
   // 2026-11-01 小满：Leto 和上班、花园、锈潮同一级
-  leto: 'Leto',
+  // 2026-11-18 小满：他自己醒来不去 Leto 了（见 run-actions.js 那道反向闸），
+  // 所以这儿也摘掉——不播报「Leto 上次是 N 天前」，别催他去一个去不了的地方。
+  // 被叫醒那条路不受影响。想放开：.env 填 LETO_SELF_VISIT=1，再把这行恢复。
+  // leto: 'Leto',
 };
 
 // mcp_call 的 server → 级别。没列的 server 按 1 级算（新接的轻工具默认不贵）。
 const MCP_TIER = {
   lutopia: 1,
+  // 2026-11-30 小满：Galatea 和论坛同一档。那边也有别的机和棋桌，但逛起来不贵。
+  galatea: 1,
   music: 1,
   wallet: 1,
   shopping: 1,
@@ -259,6 +264,41 @@ export function tier2LastSeen() {
   return out;
 }
 
+// ── 轮着给：玩过的本轮不再出现 ──
+//
+// 小满 2026-11-18：「一次给ABC，第一次玩了A，下一轮就给B C，第二次玩了B
+// 下次就给C…只有三个都玩过一遍，才会重新给ABC」「和天无关，只和前面的选择有关」
+//
+// 所以不按 dayStart 切：从上一次清空到现在玩过哪几件，跳天也延续。
+// 今天玩了花园和上班，明天醒来只给锈潮；锈潮玩完才重新三个都给。
+//
+// 不建新表：tier2_log 本来就按时间记着每次玩了什么，正序扫一遍就行。
+// 正序而不是倒序：倒序遇到 A B C A 会把最后那个 A 错算进上一轮，
+// 于是「已玩」永远清不空。只看最近 200 条，够回溯好几轮。
+
+// 这一轮已经玩过哪几件。返回一个 Set。
+export function rotationDone() {
+  const kinds = Object.keys(TIER2_KINDS);
+  if (kinds.length < 2) return new Set();
+  const rows = stmt(
+    "SELECT kind FROM tier2_log WHERE kind != 'books' ORDER BY ts ASC, id ASC LIMIT 200"
+  ).all();
+  const done = new Set();
+  for (const r of rows) {
+    if (!TIER2_KINDS[r.kind]) continue;
+    done.add(r.kind);
+    // 集满一轮就清空，接着数下一轮
+    if (done.size >= kinds.length) done.clear();
+  }
+  return done;
+}
+
+// 这一轮还能选哪几件。
+export function rotationOpen() {
+  const done = rotationDone();
+  return Object.keys(TIER2_KINDS).filter((k) => !done.has(k));
+}
+
 // read_book 的四种用法里，只有「往下读」算一回。
 // 看一眼书架、在书边写一笔、回她一句批注都不扣：那几样轻，而且写批注和回她
 // 恰恰是共读里最要紧的部分，不该被额度拦住。
@@ -302,6 +342,7 @@ CREATE INDEX IF NOT EXISTS idx_tier1_log_ts ON tier1_log (ts);
 // 记账的五件。set_mode 不在里面：「上次调节律是 3 天前」没有意义。
 export const TIER1_KINDS = {
   lutopia: '论坛',
+  galatea: 'Galatea',
   music: '听歌',
   wallet: '钱包',
   memo: '批注本',
@@ -413,13 +454,21 @@ export function pickActions(list) {
       continue;
     }
     if (tier === 2) {
-      // 2 级不设上限了（小满 2026-10-20）。原来这儿会把消遣那一步加进来的
-      // 上班/花园/锈潮挡掉，日志里一天四条「6 次用完了」。记账还在跑，
-      // 只是不再拦。
+      // 一天 6 次。小满 2026-11-18 要回来的——
+      // 10-20 那天关掉过，因为当时消遣那一步会被挡成一天四条「用完了」。
+      // 现在配上轮转（下面那道），他不会再盯着同一件玩，6 次是够的。
+      // 2026-11-24 小满：去掉 6 次上限。11-18 装过一次，她后来改主意了。
+      //
+      // 记账还在跑（tier2_log），只是不再拦——提示词里那行「上次是 N 天前」
+      // 要靠它，而且哪天想恢复把 false 去掉就行。
       if (false && remaining <= 0) {
         dropped.push({ action, why: `2 级今天的 ${TIER2_DAILY_MAX} 次用完了，明天再说` });
         continue;
       }
+      // 轮转：这一轮玩过的不再给。提示词里已经只列还能选的那几件
+      // （见 budgetStatusLine），这道是兜底：他没按那行走也拦得住。
+      // 轮转也撤了（小满 2026-11-24：「每天三个游戏都可以玩」）。
+      // rotationDone / rotationOpen 留着没人用，不删——哪天想回来直接接上。
       remaining -= 1;
     }
     if (tier > 0) taken.set(tier, (taken.get(tier) ?? 0) + 1);
@@ -474,7 +523,9 @@ export function budgetStatusLine() {
     return days >= 1 ? `${label}上次是 ${days} 天前` : `${label}今天还没去`;
   });
 
-  const head = `2 级那几件事不设上限，想去哪件就去`;
+  // 轮转：只列这一轮还能选的。玩过的连状态都不提——
+  // 列了又不让选，比不列更难受。
+  const head = `这几件事不设上限，想去哪件就去`;
 
   const bookLeft = booksRemaining();
   const bookUsed = booksUsedToday();
@@ -483,6 +534,7 @@ export function budgetStatusLine() {
       ? `读书另算一本账：今天读了 ${bookUsed} 回，还能读 ${bookLeft} 回（一天 ${BOOKS_DAILY_MAX} 回）。读不读随你，剩着也没关系`
       : `读书今天的 ${BOOKS_DAILY_MAX} 回读满了，明天再翻`;
 
+  // parts 是按 TIER2_KINDS 的顺序生成的，按下标挑出还能选的那几条
   return `${head}：${parts.join('、')}。不想去就不去。${books}。`;
 }
 

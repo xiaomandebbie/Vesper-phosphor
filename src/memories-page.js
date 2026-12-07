@@ -295,6 +295,8 @@ ${renderTabs(PREFIX)}
 </html>`;
 }
 
+import { notesBooksCard } from './notes-books.js';
+
 export function registerMemoriesRoutes(app, { requireBasicAuth }) {
   app.get(PREFIX, requireBasicAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -306,6 +308,7 @@ export function registerMemoriesRoutes(app, { requireBasicAuth }) {
         )}</p>
       </header>
       ${memoryCards()}
+      ${notesBooksCard()}
       ${renderList()}
       <p class="foot">\u4ee5\u540e\u88c5\u4e86\u65b0\u7684\u8bb0\u5fc6\u5e93\uff0c\u5c31\u5f80\u8fd9\u4e00\u9875\u6dfb\u4e00\u6761\u3002</p>`)
     );

@@ -84,6 +84,13 @@ function spots() {
       href: '/dreams',
     },
     {
+      key: 'notes',
+      name: '\u7b14\u8bb0\u672c',
+      what: '\u4ed6\u7ed9\u81ea\u5df1\u7559\u7684\u8bf4\u660e\u4e66\uff1a\u89c4\u5219\u3001\u8fdb\u5ea6\u3001\u4e0b\u6b21\u4ece\u54ea\u63a5',
+      meta: '\u56db\u672c\u56fa\u5b9a \u00b7 \u4f60\u4e5f\u80fd\u6539',
+      href: '/notes',
+    },
+    {
       key: 'books',
       name: '\u5171\u8bfb',
       what: '\u4e24\u4e2a\u4eba\u8bfb\u540c\u4e00\u672c\u4e66\uff0c\u5404\u81ea\u8bfb\u5230\u54ea\u91cc\u662f\u4e24\u6761\u7ebf',

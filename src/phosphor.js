@@ -1,4 +1,7 @@
 import 'dotenv/config';
+import { rescueLetoWake } from './leto-rescue.js';
+import { closeNote } from './notes-steps.js'; /* leto-wake-rescue */
+import { isLetoWake as isLetoWakeForShare } from './leto-steps.js';
 import { getWakeState,
   updateWakeState,
   addPendingWake,
@@ -163,11 +166,27 @@ function normalizeDecision(raw, fallbackMood) {
 
   const mood =
     typeof d.mood === 'string' && d.mood.trim() ? d.mood.trim() : (fallbackMood ?? '平静');
-  const action = typeof d.action === 'string' && d.action.trim() ? d.action.trim() : 'noop';
+  let action = typeof d.action === 'string' && d.action.trim() ? d.action.trim() : 'noop';
 
   // action_detail 约定是字符串；模型有时直接给对象，转回 JSON 字符串，下游各 action 照常解析
   let actionDetail = d.action_detail ?? '';
   if (typeof actionDetail !== 'string') actionDetail = JSON.stringify(actionDetail);
+
+  // 顶层写了 server+tool，action 却是 noop：他想调一个工具，只是放错了层。
+  //
+  // 2026-11-20 日志里两次都是这个形状：
+  //   {"server":"leto","tool":"leto_notices","args":{}, … "action":"noop"}
+  // 两轮都真的醒过来了、模型也调了，却什么都没做。
+  // run-actions.js 里有个反方向的兑法（isNoopCall），这是它的双生兄弟。
+  if ((!action || action === 'noop') && !actionDetail) {
+    const srv = typeof d.server === 'string' ? d.server.trim() : '';
+    const tl = typeof d.tool === 'string' ? d.tool.trim() : '';
+    if (srv && tl && tl.toLowerCase() !== 'noop') {
+      action = 'mcp_call';
+      actionDetail = JSON.stringify({ server: srv, tool: tl, args: d.args ?? {} });
+      console.log('phosphor: server/tool 写在了顶层（' + srv + '/' + tl + '），按 mcp_call 算');
+    }
+  }
 
   let selfWake = null;
   if (d.self_wake && typeof d.self_wake === 'object') {
@@ -781,7 +800,30 @@ async function runDecisionCycle({ kind, scheduledAt = null, selfNote = null, cle
   const _slept = (Array.isArray(actionResults) ? actionResults : []).some(
     (r) => r && r.action === 'sleep' && r.result && r.result.ok
   );
-  if (_slept) console.log('[' + kind + '] 他睡了，这次不问分享');  const SHARE_QUIET_MIN = Number(process.env.SHARE_QUIET_MINUTES) || 20;
+  if (_slept) console.log('[' + kind + '] 他睡了，这次不问分享');  // 被 Leto 叫醒、这一轮却没碰 Leto：补问一句要不要在那边回（见 leto-rescue.js）。 /* leto-wake-rescue */
+  if (decision && !errorMessage) {
+    try {
+      await rescueLetoWake(actionResults, messages, selfNote);
+      // 被 Leto 叫醒的那本笔记写在这儿：rescue 和续步都跑完了，手上才是真的。
+      // 写在 runActions 里的时候，续步里说的话一句也进不了日记。
+      if (isLetoWakeForShare(selfNote) && !errorMessage) {
+        // 写不写交给 closeNote 按 trace 的三档标签判断，别再用 isError 一把否掉整轮
+        const _didNow = (Array.isArray(actionResults) ? actionResults : []).some(
+          (r) => r && r.action !== 'noop'
+        );
+        try {
+          await closeNote('leto', messages, { did: _didNow, results: actionResults });
+        } catch (err) {
+          console.error('[' + kind + '] 写 Leto 笔记出错:', err.message);
+        }
+      }
+    } catch (err) {
+      console.error('[' + kind + '] rescueLetoWake failed:', err.message);
+    }
+  }
+  // Leto 叫醒的这一轮不问分享：话该说在叫他的地方，不该经 bark 落进 Aru。
+  const _letoWake = isLetoWakeForShare(selfNote);
+  const SHARE_QUIET_MIN = Number(process.env.SHARE_QUIET_MINUTES) || 20;
   const _recent =
     typeof recentMessages !== 'undefined' && Array.isArray(recentMessages) ? recentMessages : [];
   // Leto 转进来的不算「她说话」。
@@ -912,6 +954,7 @@ async function preciseTick() {
     running = { wakeId: w.id, scheduledAt: w.wake_at, note };
     try {
       await runDecisionCycle({ kind: 'precise', scheduledAt: w.wake_at, selfNote: note });
+    globalThis.__lastPreciseWakeAt = Date.now();
     } finally {
       running = null;
     }
@@ -966,7 +1009,13 @@ async function tick() {
       console.error('preciseTick error:', err);
     }
     try {
-      await nonPreciseTick();
+      // 2026-11-29：同一分钟既按约醒、又到自然醒的点，会跑两轮、说两遍。
+      // 刚按约醒过就别再自然醒一次。
+      if (Date.now() - (globalThis.__lastPreciseWakeAt || 0) < 120000) {
+        console.log('phosphor: 刚按约醒过，这一轮不再自然唤醒');
+      } else {
+        await nonPreciseTick();
+      }
     } catch (err) {
       console.error('nonPreciseTick error:', err);
     }
@@ -1039,10 +1088,12 @@ const continuers = [
     continueMusic,
   ];
   for (const [mod, name] of [
+    ['./dream-steps.js', 'continueDream'],
     ['./books-steps.js', 'continueBooks'],
     ['./xiuchao-steps.js', 'continueXiuchao'],
     ['./workkk-steps.js', 'continueWorkkk'],
     ['./garden-steps.js', 'continueGarden'],
+    ['./galatea-steps.js', 'continueGalatea'],
   ]) {
     try {
       const m = await import(mod);

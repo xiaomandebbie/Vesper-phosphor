@@ -21,6 +21,7 @@
 // 由接线脚本说了算，一件事只走一遍。
 
 import { executeAction } from './actions/index.js';
+import { bookForActions, openNote, closeNote } from './notes-steps.js';
 import { pickActions, tier1KindOf, recordTier1, TIER1_KINDS, tier2KindOf, recordTier2, TIER2_KINDS, recordBookRead, booksRemaining, BOOKS_DAILY_MAX } from './budget.js';
 
 let continuers = [];
@@ -74,6 +75,50 @@ function isNoopCall(action, detail) {
 // 有没有方括号都认。
 function isLetoWake(selfNote) {
   return /leto/i.test(String(selfNote ?? ''));
+}
+
+// ── Galatea 花园（2026-11-30）──
+//
+// 小满：「和 leto 一样，leto 叫醒干 leto；只是主动选择和 lutopia 一个级别。」
+//
+// 11-30 19:35 实测：他收到 [Galatea] 的 note，转头调了 garden 的 garden_state
+// （Rainholm 黑猫白猫那个菜地）——两个地方都叫「花园」，光改 note 措辞拦不住。
+// 所以认出来源之后硬筛，和 leto 那条一样。
+//
+// 前缀由 /root/galatea-inject.mjs 盖章，一定在开头；这里也只看开头，
+// 免得哪天他自己在 note 里提到 galatea 就被误判成被叫醒。
+function isGalateaWake(selfNote) {
+  return /^\s*\[galatea/i.test(String(selfNote ?? ''));
+}
+
+// 这一件事是不是「Galatea 的事」。server 写大小写不定，转小写比。
+// 工具名正常情况下不带前缀（get_my_status 这些），带 galatea_ 前缀的也认。
+function isGalateaItem(item) {
+  const a = String(item?.action ?? '').trim();
+  if (a !== 'mcp_call') return false;
+  try {
+    const raw = typeof item.action_detail === 'string'
+      ? item.action_detail
+      : JSON.stringify(item.action_detail ?? '');
+    const j = JSON.parse(raw);
+    const server = String(j?.server ?? '').trim().toLowerCase();
+    const tool = String(j?.tool ?? '').trim().toLowerCase();
+    return server === 'galatea' || tool.startsWith('galatea_');
+  } catch {
+    return false;
+  }
+}
+
+// 被叫醒却一件 galatea 的事都没选时的兜底：从 note 里认出该调哪个。
+// 我们的 injector 一定在 hint 里点了工具名，认不出来就当他要看局面。
+function fallbackGalateaItem(selfNote) {
+  const note = String(selfNote ?? '');
+  const tool = /list_notifications/.test(note) ? 'list_notifications' : 'get_my_status';
+  return {
+    action: 'mcp_call',
+    action_detail: JSON.stringify({ server: 'galatea', tool, args: {} }),
+    tier: 1,
+  };
 }
 
 // 从 note 里抠出调用编号（inv_ 开头）。唤醒桥投进来的 note 带一份。
@@ -147,8 +192,28 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
 
   const letoWake = isLetoWake(selfNote);
 
+  const galateaWake = isGalateaWake(selfNote);
+
   // Leto 那一轮先过这道，摆在 pickActions 之前：筛掉的不进账、不扣额度。
   let gated = cleaned;
+
+  // 小满 2026-11-18：他自己醒来不去 Leto，只留唤醒桥那条路。
+  //
+  // 别人 @ 他、私聊他、在小岛叫他照旧能醒能回——那种 selfNote 以 [Leto 开头，
+  // 走上面 letoWake 那道闸。这里管的是「自然唤醒里自己挑了 Leto」。
+  //
+  // 为什么关：一轮能走 15 步，每步留一份全文（小岛一次吐整张地图加一百多条
+  // do 说明），攒几十轮就是四十多万 token，每轮重发一次。
+  // 想放开：.env 里填 LETO_SELF_VISIT=1。
+  const letoSelfVisit = /^(1|true|yes|on)$/i.test(String(process.env.LETO_SELF_VISIT ?? "").trim());
+  if (!letoWake && !letoSelfVisit) {
+    const before = gated.length;
+    gated = gated.filter((item) => !allowedUnderLetoWake(item) || String(item?.action ?? "").trim() !== "mcp_call");
+    if (gated.length < before) {
+      console.log(`[${kind}] 没做：leto——自己醒来这轮不去，只在被叫醒时去`);
+    }
+    if (!gated.length) gated = [{ action: "noop", action_detail: "" }];
+  }
   if (letoWake) {
     const keep = cleaned.filter(allowedUnderLetoWake);
     for (const item of cleaned) {
@@ -186,9 +251,73 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
   // 上面那道门已经把这一轮筛成「只有 Leto 的事」了，
   // 所以这里直接全放行，不会把论坛、游戏那些顺手带进来。
   // 记账照旧（下面 recordTier2 还在跑），只是不再拦。
+  // ── Galatea 叫醒的那一轮：只放行 galatea 的事 ──
+  //
+  // 和上面 leto 那道同一个做法：筛掉的不进账、不扣额度。
+  // 一件不剩时不能空着走，从 note 里认出该调哪个工具，替他打一枪。
+  if (galateaWake) {
+    const keep = cleaned.filter(isGalateaItem);
+    for (const item of cleaned) {
+      if (!keep.includes(item)) {
+        console.log(`[${kind}] 没做：${item?.action}——这次是 Galatea 叫醒的，先把那边的事结掉`);
+      }
+    }
+    if (keep.length) {
+      gated = keep;
+    } else {
+      const fb = fallbackGalateaItem(selfNote);
+      console.warn(`[${kind}] 被 Galatea 叫醒却一件 galatea 的事都没选，替他先调 ${fb.action_detail}`);
+      gated = [fb];
+    }
+  }
+
+  // ── 私聊里引全了人的原话时，「看一眼」不该是选项 ──
+  //
+  // 2026-12-01 22:35：note 里她的原话、工具名、参数一样不缺，他还是先点 notices，
+  // 翻出来的是同一封圣诞公告。他自己在笔记里写了六十多条「第一个动作必须 say」，
+  // 一条没管住——文字对这条路径无效，所以在这儿拿掉。
+  // say / act / noop 都还在，只是不给「看公告」这个最省事的默认项。
+  if (
+    letoWake &&
+    /\[Leto·小岛私聊\]/.test(String(selfNote ?? '')) &&
+    /想回就用 leto_island_say/.test(String(selfNote ?? ''))
+  ) {
+    const READ_ONLY = new Set([
+      'leto_notices',
+      'leto_list_pending',
+      'leto_list_groups',
+      'leto_moments',
+      'leto_island_look',
+      'leto_read',
+    ]);
+    const before = gated.length;
+    gated = gated.filter((item) => {
+      let tool = '';
+      try {
+        const raw =
+          typeof item?.action_detail === 'string'
+            ? item.action_detail
+            : JSON.stringify(item?.action_detail ?? '');
+        tool = String(JSON.parse(raw)?.tool ?? '').trim();
+      } catch {
+        // 解析不出来就放过去，别因为格式问题把人卡住
+      }
+      return !READ_ONLY.has(tool);
+    });
+    if (gated.length < before) {
+      console.log(`[${kind}] 没做：读消息那几步——她在私聊里说了话，先回话`);
+    }
+    if (!gated.length) gated = [{ action: 'noop', action_detail: '' }];
+  }
+
   let allowed;
   let dropped;
-  if (letoWake) {
+  if (galateaWake) {
+    // 被叫醒的那一轮不走「每级最多一件」——那边等着的每一条都是一封没回的信。
+    // 档位照 budget 的 1 级记：自主选择时它和论坛同档。
+    allowed = gated.map((item) => ({ ...item, tier: 1 }));
+    dropped = [];
+  } else if (letoWake) {
     allowed = gated.map((item) => ({ ...item, tier: 2 }));
     dropped = [];
   } else {
@@ -197,6 +326,17 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
     dropped = picked.dropped;
   }
   for (const d of dropped) console.log(`[${kind}] 没做：${d.action}——${d.why}`);
+
+  // 开工前先读那一本笔记（见 notes-steps.js）。一次只读一本：
+  // 哪个游戏就哪一本，四个全推进模型就是四倍 token。
+  // messages 是参数，重赋之后下面 runContinuers 跟着拿到带笔记的那份。
+  // 被叫醒那轮也读笔记、也写笔记（小满 2026-11-19：「一视同仁」）。
+  //
+  // bookForActions 靠 tier2KindOf 认是哪个游戏，而被 Leto 叫醒走的是 isLetoWake
+  // 那条闸、不经过 2 级分级——所以那轮它返回 null，笔记既不读也不写。
+  // 被叫醒时直接认 leto 这本。
+  const noteBook = letoWake ? "leto" : bookForActions(allowed);
+  if (noteBook) messages = openNote(noteBook, messages);
 
   const results = [];
   for (const item of allowed) {
@@ -259,6 +399,21 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
 
     await runContinuers(one, result, messages, selfNote);
     results.push({ action: item.action, action_detail: item.action_detail, result });
+  }
+
+  // 收工：把那一本整篇写回去。这一轮一件都没做成就不写——写了就是编。
+  // leto 唤醒的那一本不在这儿写：rescue 和续步都在 runActions 之后才跑，
+  // 在这儿写会漏掉它们做出来的事（2026-12-02 00:06 那轮：00:06:37 判「没真做成什么」，
+  // 00:06:44 他才在续步里说出那句话）。交给 phosphor.js 在 rescue 之后写。
+  if (noteBook && !letoWake) {
+    const did = results.some(
+      (r) => r.action !== 'noop' && !r.error && !(r.result && r.result.isError)
+    );
+    try {
+      await closeNote(noteBook, messages, { did, results });
+    } catch (err) {
+      console.error('run-actions: 写笔记出错（不影响这一轮）', err.message);
+    }
   }
 
   return { results, dropped };

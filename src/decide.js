@@ -16,6 +16,7 @@ import { fromHerBlock } from './from-her.js';
 import { proofSection, proofActionNote, proofStatusLine } from './proof-prompt.js';
 import { doingSection, doingStatusLine } from './doing.js';
 import { rusttideSection } from './rusttide.js';
+import { ombreSection } from "./ombre.js";
 import { budgetSection, budgetStatusLine, tier1StatusLine } from './budget.js';
 import { xiuchaoSection } from './xiuchao.js';
 import { booksSection, booksStatusLine, booksFromHerBlock } from './books.js';
@@ -23,10 +24,15 @@ import { markSeen as markBooksSeen } from './books.js';
 import { gardenSection } from './garden.js';
 import { workkkSection } from './workkk.js';
 import { letoSection } from './leto.js';
+import { galateaSection } from './galatea.js';
 
 const LLM_BASE_URL =
   process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1/chat/completions';
 const LLM_MODEL = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-flash';
+// 出人话那几轮走哪个 model。小满 2026-11-26：「decide 只是决策，
+// 所有文本啊和我的对话（包括动态、星星罐…）都是 chat」。
+// 网关按 model 分流（见 gateway.js）：chat 转 CLIENT_UPSTREAM_*，decide 转 DECIDE_UPSTREAM_*。
+const CHAT_MODEL = process.env.LLM_CHAT_MODEL || 'chat';
 const LLM_API_KEY = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY;
 const USER_NAME = process.env.USER_DISPLAY_NAME || '对方';
 
@@ -84,9 +90,10 @@ function systemMessage(text) {
   };
 }
 
-async function callLLM(messages, maxTokens = DECIDE_MAX_TOKENS) {
+// chat:true 的那几轮用 CHAT_MODEL——出人话的归 chat，出 JSON 的留 decide。
+async function callLLM(messages, maxTokens = DECIDE_MAX_TOKENS, { chat = false } = {}) {
   // 发出去之前把半个 emoji 这类孤立代理项清掉，不然上游解析 JSON 报 400（见 text.js）
-  const payload = { model: LLM_MODEL, messages: wellFormedDeep(messages) };
+  const payload = { model: chat ? CHAT_MODEL : LLM_MODEL, messages: wellFormedDeep(messages) };
   if (maxTokens) payload.max_tokens = maxTokens;
 
   const res = await fetch(LLM_BASE_URL, {
@@ -443,7 +450,7 @@ list 只显示一个未读切片并会标记已读，不要把一页 list 当成
 回帖、发帖都由你自己决定，不用先问人。
 每次去论坛先跑 activity。她也在这个论坛上，和你共用一个账号、用人类那一侧的身份发帖和评论，所以 activity 列出来的里面有些是她写的，不是你。先看她的：她新发的帖子、她在别人帖子下说的话、以及她有没有在你的帖子下面回你。然后再看其他人回了你什么（有回复的帖子用 show 点开看）。这些看完了再 discover / wander 去逼新帖。用户消息里的"你最近在论坛做过的"是你最近在论坛做过的事，供你参考：想接着回的帖子就回去看，想换个新题目就 discover / wander。同一篇帖子 24 小时内只能回一次，再回不会发出去。${forumSteps}${musicSection}${proofSection()}${doingSection(USER_NAME)}
 
-${play ? budgetSection() : stripPlay(budgetSection())}${play ? xiuchaoSection() + booksSection() : ''}
+${play ? budgetSection() : stripPlay(budgetSection())}${play ? xiuchaoSection() + booksSection() : ''}${ombreSection()}
 
 ## 可用的动作（每次醒来选一个）
 - bark（推送，action_detail直接是推送文案）\n  写的时候按说话的节奏换行，和你平时聊天一样——一口气说完的算一段，换一个意思就空一行。\n  每一段会变成她对话里单独一条消息，所以别堆成一大段（那样她要从一坨字里找重点），\n  也不用刻意拆得很碎。
@@ -457,11 +464,15 @@ ${play ? budgetSection() : stripPlay(budgetSection())}${play ? xiuchaoSection() 
   不需要 action_detail。罐子空的时候摇不出东西，那就别选它。
   摇出来的那一句会记在你的动态里，点开能看到——不写进推送和共享时间线）${memoActionNote}${proofActionNote()}
 - mcp_call（调用MCP工具，可选服务：${tools}，action_detail是JSON字符串 {"server":"...","tool":"...","args":{...}}）
-- ombre_brain（长期记忆，action_detail是JSON字符串，四选一：
+- ombre_brain（长期记忆，action_detail是JSON字符串，六选一：
   {"mode":"breath"} 快速看看自己记得什么；
   {"mode":"search","query":"..."} 按关键词/语义精准检索；
   {"mode":"feel","query":"..."} 翻感受类记忆；
-  {"mode":"hold","content":"...","title":"...","domain":"...","importance":0.x} 值得记住的事就存一笔，不用等到「非得记不可」才动手）
+  {"mode":"hold","content":"...","title":"...","domain":"...","importance":0.x} 值得记住的事就存一笔，不用等到「非得记不可」才动手；
+  {"mode":"plan","content":"...","why_remembered":"这事怎么来的"} 答应了她、还没做完的事。登记下来就不会忘——
+    计划不衰减、也不出现在平常的记忆里，只在消化的时候摆到你面前；做完了再把它关掉；
+  {"mode":"letter","title":"...","content":"..."} 想对她说、但不该做成一条推送的话，或者留给以后的自己。
+    信不衰减、不合并、不被改写，写下就一直在——有话当时说不出口，就写在这里）
 - set_mode（改变自己的非精确唤醒节律，action_detail是JSON字符串 {"mode":"normal"|"low-frequency"}。
   normal=标准节律；low-frequency=想更安静一阵，间隔会自动拉长（系统会强制不低于90分钟）。
   设了就一直生效，不会自动到期恢复——想改回来，下次醒来时自己再调用一次这个动作）
@@ -500,6 +511,16 @@ ${play ? budgetSection() : stripPlay(budgetSection())}${play ? xiuchaoSection() 
 // 放在 user 消息里，不动 system，缓存照样命中。
 function kindNoteFor(context) {
   if (context.kind === 'precise') {
+    const note = String(context.selfNote ?? '');
+    // 外面有别人的地方叫人（Galatea 花园、Leto）：不是他约的，
+    // 别让「别人叫我」变成「我自己安排过」。前缀由各自的 injector 盖上：
+    // /root/galatea-inject.mjs、/root/leto-inject.mjs。
+    if (/^\s*\[Galatea/.test(note)) {
+      return `这次不是你约的——是 Galatea 花园那边有事叫你，刚投进来（${formatDateTime(context.scheduledAt)}）。下面第一段就是那边带来的话。`;
+    }
+    if (/^\s*\[Leto/.test(note)) {
+      return `这次不是你约的——是 Leto 那边有人叫你，刚投进来（${formatDateTime(context.scheduledAt)}）。下面第一段就是那边带来的话。`;
+    }
     return `这次醒来是你自己之前安排的（精确唤醒），当时留的note是："${context.selfNote ?? '(无)'}"，原定时间：${formatDateTime(context.scheduledAt)}。`;
   }
   if (context.kind === 'after_cleanup') {
@@ -607,11 +628,11 @@ const RULE_3 =
 const FMT = '只返回一个JSON对象，不要任何其他文字：{"share": "..." 或 null}';
 
 // ---------- 第二阶段：正事定完了，再问消遣 ----------
-// 这五件事只在这一步出现。它们不跟论坛、记忆库同台竞争，所以不会再把那些挤掉。
+// 这几件事只在这一步出现。它们不跟论坛、记忆库同台竞争，所以不会再把那些挤掉。
 async function askPlay(messages) {
   const head = `正事你已经定好了（就是上面那些）。现在单独问一句消遣。
 
-下面这些是你的消遣：上班、花园、锈潮、Leto、共读书架。刚才那一轮里你看不见它们，是故意的——
+下面这些是你的消遣：上班、花园、锈潮、Leto、Galatea、共读书架。刚才那一轮里你看不见它们，是故意的——
 它们每次都比逛论坛、翻记忆来得有意思，摆在一起选，那些就永远排不上。所以正事先定，消遣后说。`;
 
   const tail = `想做就写进 play_actions，不想做就给空数组。想做哪件就做哪件，做与不做都行，按你此刻真想做的来。
@@ -623,6 +644,7 @@ async function askPlay(messages) {
     gardenSection(),
     xiuchaoSection(),
     letoSection(),
+    galateaSection(),
     booksSection(),
     '',
     budgetStatusLine(),

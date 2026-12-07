@@ -69,6 +69,7 @@ function earlierAnchors(before) {
       ts: m.ts,
       speaker: m.speaker ?? '?',
       content: clip(m.content),
+      source: m.source ?? null,
       anchor: true,
     }));
   } catch (err) {
@@ -85,6 +86,7 @@ export function getSharedContext(limit = 20) {
     ts: m.ts,
     speaker: m.speaker ?? '?',
     content: clip(m.content),
+    source: m.source ?? null,
   }));
   const since = chat.length ? chat[0].ts : 0;
   const events = heartbeatEvents()
@@ -110,7 +112,11 @@ export function formatContextText(entries) {
       lines.push('（下面开头几条是更早的，中间大段没带上，只是让你知道那几天大概在聊什么）');
       anchorNoteDone = true;
     }
-    lines.push(`[${formatWallTime(new Date(e.ts))}] ${e.speaker}: ${e.content}`);
+    // 带上来源：他要知道这句话是在 Aru 里说的、还是在网页上说的、
+    // 还是他自己醒来时说的（小满 2026-11-29：他得知道每句是哪里的）。
+    // 没有 source 的老数据不加括号，不凭空造一个。
+    const from = e.source ? `[${e.source}]` : '';
+    lines.push(`[${formatWallTime(new Date(e.ts)).slice(5)}] ${e.speaker}${from}: ${e.content}`);
   }
   return toWellFormed(lines.join('\n\n'));
 }

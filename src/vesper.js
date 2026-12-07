@@ -10,7 +10,9 @@ import {
   getRecentWakeLog,
   addConversationMessage,
   getRecentConversation,
+  listConversationForExport,
 } from './state.js';
+import { formatConversationLines } from './conversation-source.js';
 import { registerHomeRoutes } from './home-page.js';
 import { registerMomentRoutes } from './moments-page.js';
 import { registerFavoriteRoutes } from './favorites.js';
@@ -35,8 +37,11 @@ import { registerSessionLogin } from './session-login.js';
 import { registerWalletRoutes } from './wallet.js';
 import { registerWalletMcp } from './wallet-mcp.js';
 import { registerWakeMcp } from './wake-mcp.js';
+import { registerNoteRoutes } from './notes-page.js';
+import { registerNotesMcp } from './notes-mcp.js';
 import { registerGameRoutes } from './game-page.js';
 import { registerMemoriesRoutes } from './memories-page.js';
+import { registerNotesBookRoutes } from './notes-books.js';
 import { registerMemoryUI } from './memory-ui.js';
 import { registerImportRoutes } from './memory-import.js';
 import { registerMemoryUI2 } from './memory-ui2.js';
@@ -229,14 +234,33 @@ app.post('/wake/self-wake', requireApiKey, (req, res) => {
 });
 
 app.post('/wake/conversation', requireApiKey, (req, res) => {
-  const { speaker, content, messages } = req.body;
+  const { speaker, content, messages, ts } = req.body;
+  // source 由调用方说了算：heartbeat 填 heartbeat/chat、heartbeat/diary，
+  // Leto 填 leto/private、leto/public（公聊里其他人也当 speaker 传）。
+  // 没填就记成 null，导出时会落成 unknown —— 不猜。
+  const source = req.body.source ?? null;
   if (Array.isArray(messages)) {
-    for (const m of messages) addConversationMessage(m.speaker, m.content);
+    for (const m of messages) addConversationMessage(m.speaker, m.content, m.source ?? source, m.ts ?? ts ?? null);
     return res.json({ ok: true, count: messages.length });
   }
   if (!content) return res.status(400).json({ error: 'content required' });
-  addConversationMessage(speaker, content);
+  addConversationMessage(speaker, content, source, ts ?? null);
   res.json({ ok: true });
+});
+
+// 按统一格式导出语料：一行一条 [YYYY-MM-DD HH:mm] speaker[source]内容
+//   /wake/conversation/export?from=2026-10-09&to=2026-11-29
+// 不传就是全部。连归档一起吐。给 Latent 啃语料用。
+app.get('/wake/conversation/export', requireApiKey, (req, res) => {
+  const from = req.query.from ? Date.parse(req.query.from) : 0;
+  const to = req.query.to
+    ? Date.parse(req.query.to) + 24 * 60 * 60 * 1000 - 1
+    : Number.MAX_SAFE_INTEGER;
+  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+    return res.status(400).json({ error: 'from/to 要写成 2026-10-09 这样' });
+  }
+  const rows = listConversationForExport({ from, to });
+  res.type('text/plain; charset=utf-8').send(formatConversationLines(rows));
 });
 
 app.get('/wake/conversation', requireApiKey, (req, res) => {
@@ -275,6 +299,12 @@ registerWalletMcp(app);
 // 精确唤醒的 MCP 端点 /wake/mcp：让他自己约时间、看还有什么约、撒约、改时间（见 wake-mcp.js）。
 // 到点触发一次正常唤醒，不强制开口 —— 醒过来做什么是他那一刻自己决定的
 const wakeMcp = registerWakeMcp(app);
+// 笔记本的 MCP 端点 /notes/mcp（见 notes-mcp.js）：小满在 Aru 里读写那四本。
+// 要挂在下面 /notes 页面之前：那边有 /notes/:slug，按坐标匹配会把 /notes/mcp 接走。
+// 它自己校 NOTES_MCP_TOKEN，不走 Basic Auth——MCP 客户端不带那个
+const notesMcp = registerNotesMcp(app);
+// 笔记本 /notes（见 notes-page.js）：四本固定，读得到也改得了
+const notes = registerNoteRoutes(app, { requireBasicAuth });
 // 小游戏 /games（见 game-page.js）：一页列出所有小游戏，点进去直接玩。
 // 第一个是 WORKKK——不是我们写的（谢之舟 / zhizhou-xiee，AGPL），页面是转发过来的，
 // 署名照它的许可条款留在页面里。没配 WORKKK_PAGE_URL 时列表页会说明怎么装。
@@ -283,6 +313,8 @@ const games = registerGameRoutes(app, { requireBasicAuth });
 // 小满：「记忆我可能会装很多个库所以先把 ombre brain 作为其中的一条」。
 // 这一页是列表，不是把 Ombre 开在这儿——那个是 /memory/ 转发。
 registerMemoriesRoutes(app, { requireBasicAuth });
+// 笔记本开关（/memories 上那张卡）：四本逐本开关，保存后立刻写进 data/notes-books.json。
+registerNotesBookRoutes(app, { requireBasicAuth });
 // 记忆的编辑入口（见 memory-ui.js）：指令、条目、资料、信息卡、世界书、日记
 registerMemoryUI(app, { requireBasicAuth });
 // 一键导入 Aru 备份（见 memory-import.js）
@@ -330,6 +362,6 @@ app.get('/', (req, res) => res.redirect(302, musicProxy ? '/app' : '/home'));
 
 app.listen(PORT, () =>
   console.log(
-    `vesper listening on ${PORT}；主页：/home；日记页：${diaryPage ? '已开启' : '未配置'}；梦境页：/dreams；小酒馆：${barPage ? '/bar' : '未配置'}；小酒馆 MCP：${barMcp.enabled ? '/bar/mcp' : '未开（没配 BAR_MCP_TOKEN 或 Proof token）'}；记忆库：${memoryProxy ? `转发 ${memoryProxy}` : '未配置'}；音乐：${musicProxy ? `转发 ${musicProxy}，外壳 /app` : '未配置'}；星星罐：/moments/star-jar；钱包：/wallet${wallet.spendEnabled ? '' : '（没配 WALLET_SPEND_SECRET，扣款通知接口没开）'}；钱包 MCP：/wallet/mcp${wakeMcp.enabled ? `；约时间 MCP：/wake/mcp（最多挂 ${wakeMcp.maxPending} 个）` : '；约时间 MCP：未配 WAKE_MCP_TOKEN'}；共读书架：${books.enabled ? '/books' : '未配置（缺 BOOKS_UI_DIR）'}；共读 MCP：${booksMcp.enabled ? '/books/mcp' : '未开（没配 BOOKS_MCP_TOKEN）'}`
+    `vesper listening on ${PORT}；主页：/home；日记页：${diaryPage ? '已开启' : '未配置'}；梦境页：/dreams；小酒馆：${barPage ? '/bar' : '未配置'}；小酒馆 MCP：${barMcp.enabled ? '/bar/mcp' : '未开（没配 BAR_MCP_TOKEN 或 Proof token）'}；记忆库：${memoryProxy ? `转发 ${memoryProxy}` : '未配置'}；音乐：${musicProxy ? `转发 ${musicProxy}，外壳 /app` : '未配置'}；星星罐：/moments/star-jar；钱包：/wallet${wallet.spendEnabled ? '' : '（没配 WALLET_SPEND_SECRET，扣款通知接口没开）'}；钱包 MCP：/wallet/mcp；笔记本：${notes.enabled ? `/notes（${notes.slugs.length} 本）` : '未开'}${notesMcp.enabled ? '；笔记 MCP：/notes/mcp' : '；笔记 MCP：未配 NOTES_MCP_TOKEN'}${wakeMcp.enabled ? `；约时间 MCP：/wake/mcp（最多挂 ${wakeMcp.maxPending} 个）` : '；约时间 MCP：未配 WAKE_MCP_TOKEN'}；共读书架：${books.enabled ? '/books' : '未配置（缺 BOOKS_UI_DIR）'}；共读 MCP：${booksMcp.enabled ? '/books/mcp' : '未开（没配 BOOKS_MCP_TOKEN）'}`
   )
 );

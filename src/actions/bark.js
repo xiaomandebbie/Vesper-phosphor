@@ -6,6 +6,9 @@
 // 返回 { ok, message, delivered }，phosphor 据此判断推送有没有真的发出去，
 // 发出去了才写进共享时间线（见 timeline.js）。delivered 表示正文有没有落进对话。
 import { isWakeBridgeEnabled, submitWakeEvent } from './wake-bridge.js';
+import { addConversationMessage } from '../state.js';
+
+const AI_NAME = process.env.AI_DISPLAY_NAME || 'assistant';
 
 // 通知的标题要留着：手机上靠它一眼认出来是谁发的。
 // 用 || 而不是 ??：.env 里写成空值时也回退到默认，免得标题悄悄没了。
@@ -26,6 +29,15 @@ function stripNamePrefix(text) {
 export default async function bark(detail) {
   const message = stripNamePrefix(detail) || '嗨，我醒了';
 
+  // 先说给自己听：这句话进了账本，下次醒来才读得到。
+  // 放在推送之前，是因为“他说了”这件事不取决于推送成不成功——
+  // 推送失败只是她没收到，不是他没说。
+  try {
+    addConversationMessage(AI_NAME, message, 'heartbeat/chat');
+  } catch (err) {
+    console.error('bark(): 这句话没记进 conversation_log', err.message);
+  }
+
   // 先投对话。投失败不影响下面那声通知，两件事各报各的错。
   let delivered = { ok: false, reason: 'WAKE_BUNDLE_FILE not set' };
   if (isWakeBridgeEnabled()) {
@@ -36,6 +48,14 @@ export default async function bark(detail) {
 
   const key = process.env.BARK_KEY;
   if (!key) {
+    // 正文已经投进对话了，那就是送到了——通知只是顺带叮一声。
+    //
+    // 2026-11-24：这儿原来一律 return ok:false，于是他以为一句都没说出去，
+    // 又约一次重试，几分钟一轮，队列里攒了九条同一件事。
+    if (delivered.ok) {
+      console.warn('bark(): 没配 BARK_KEY，正文已投进对话，通知这次不发');
+      return { ok: true, message, delivered: true, note: 'no BARK_KEY' };
+    }
     console.warn('bark(): BARK_KEY not set, skipping notification');
     return { ok: false, reason: 'BARK_KEY not set' };
   }

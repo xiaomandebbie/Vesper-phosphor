@@ -265,6 +265,12 @@ export function describeActivity(decision, result) {
           return `${AI_NAME}刚刚在浏览 OB 记忆库${j.query ? `，搜了「${short(j.query, 40)}」` : ''}`;
         case 'feel':
           return `${AI_NAME}刚刚在浏览 OB 记忆库${j.query ? `，翻了翻关于「${short(j.query, 40)}」的感受` : ''}`;
+        case 'letter':
+          return AI_NAME + '在 Ombre Brain 留了一封信' + (j.title ? '：「' + short(j.title, 30) + '」' : '');
+        case 'dream':
+          return AI_NAME + '在 Ombre Brain 整理了思绪';
+        case 'plan':
+          return AI_NAME + '在 Ombre Brain 做了个计划' + (j.content ? '：' + short(j.content) : '');
         case 'hold':
           return `${AI_NAME}刚刚存入了一条记忆${j.title || j.content ? `：${short(j.title || j.content)}` : ''}`;
         default:

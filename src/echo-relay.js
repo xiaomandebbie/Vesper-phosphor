@@ -43,7 +43,7 @@
 //
 // 读不到 GATEWAY_API_KEY 就整个不挂，/chat 页退回原来的样子（输入框发不出去）。
 // 不装作能用：那把 key 就在本机 .env 里，和网关读的是同一个。
-import { getRecentConversation } from './state.js';
+import { getRecentConversation, addConversationMessage } from './state.js';
 import { listWindows, listWindowMessages } from './chat-windows.js';
 import { attachTraces } from './chat-trace.js';
 import {
@@ -62,6 +62,7 @@ import {
 } from './chat-queue.js';
 
 const USER_NAME = process.env.USER_DISPLAY_NAME || 'user';
+const AI_NAME = process.env.AI_DISPLAY_NAME || 'assistant';
 
 // 往回给前端多少条。前端自己只画最后 80 条，
 // 但 seen 要标全部，所以这边给得比 80 多。
@@ -216,10 +217,19 @@ export function registerEchoRelay(app, { requireBasicAuth }) {
 // 以前走 relay 的 /channel/out，现在直接推给打开着的页面。
 //
 // 注意：这句话是 phosphor 自己想好的（他做决定那一轮的输出），
-// 不再经过一次模型，所以不走 askUpstream。它已经被 decide 那边记过库了。
+// 不再经过一次模型，所以不走 askUpstream。
+// 账本由这里自己记（小满 2026-11-29）：以前以为 decide 记过了，其实没有。
 export async function replyToChat(text) {
   const t = String(text ?? '').trim();
   if (!t) return { ok: false, status: 0, body: 'empty' };
+
+  // 以前这里什么都没写，注释还说“已经被 decide 记过了”——没人记。
+  // 现在推给她之前先落账本，不然下次醒来读不到自己说过这句。
+  try {
+    addConversationMessage(AI_NAME, t, 'heartbeat/chat');
+  } catch (err) {
+    console.error('chat: 这句话没记进 conversation_log', err.message);
+  }
   try {
     const streamId = `wake-${Date.now()}`;
     emit({ type: 'reply_delta', stream_id: streamId, text: t });
