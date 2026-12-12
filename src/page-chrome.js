@@ -22,9 +22,20 @@
 // 类名都带 vp- 前缀：记忆库那页是别人的页面，样式要和它的类名错开。
 
 import { FACE_CSS, FACE_SCRIPT } from './sun-time.js';
-import { FLOURISH_CSS, FLOURISH_SCRIPT } from './flourish.js';
-import { STAR_ENTRY_CSS, STAR_ENTRY_SCRIPT } from './star-entry.js';
+// 12-09 小满：页面切换和开屏动画都去掉，这里不再引入（文件留着，想恢复就还原这两行）
+const FLOURISH_CSS = '';
+const FLOURISH_SCRIPT = '';
+const STAR_ENTRY_CSS = '';
+const STAR_ENTRY_SCRIPT = '';
 import { TABS_CSS, TABS_SCRIPT } from './tabs.js';
+// 12-10：浮起来的控件（底栅、返回键、三条杠、加号）换成真的液态玻璃。
+import { GLASS_CSS, GLASS_SCRIPT } from './liquid-glass.js';
+// 玻璃的参数（折射、模糊、底色…）存在库里，自定义页改；这里负责在首屏绘制前
+// 把它们盖到 <html> 上，不盖的话每页会先按默认值亮一下再变。
+import { GLASS_HEAD } from './glass-look.js';
+// 12-10 深夜：iOS/Safari 没有 backdrop-filter: url()，真折射做不出来 ——
+// 这条是 canvas 版：把玻璃底下的内容画下来再掰弯。只给底栅用。
+import { LENS_CSS, LENS_SCRIPT } from './glass-lens.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -205,12 +216,19 @@ export function renderMenu(current, { fixed = false } = {}) {
 }
 
 // 放在 <head> 里最先跑：
-//   1. 上一页是点链接跳过来的，就先把整页盖住，免得内容闪一下才盖上转场；
-//   2. 按长沙的日出日落把当下该用的颜色定下来（见 sun-time.js）。
+//   1. 把上一版留下的「星星转场」记号清掉（12-09 那套已经关掉，但记号还在
+//      sessionStorage 里的话，head 会加 vp-stars-in，body::after 就是一层灰，
+//      1.6 秒才淡出去 —— 每次换页都白盖一下，看着就是「卡」）；
+//   2. 记下这次是从哪个方向进来的（导览换页 → 滑动用），顺手把记号吃掉；
+//   3. 按长沙的日出日落把当下该用的颜色定下来（见 sun-time.js）。
 //      要在首屏绘制前做完，所以跑在这里，不在 </body> 前。
+// 12-10 小满：「进入自定义有动画，删掉动画」→ 后来是「切换页面就像卡死」。
+// 换页动画整套拿掉了：点链接直接跳，什么都不动。
 export const HEAD_SCRIPT =
-  "try{if(sessionStorage.getItem('vp-stars'))document.documentElement.classList.add('vp-stars-in')}catch(e){}" +
-  FACE_SCRIPT;
+  "try{sessionStorage.removeItem('vp-stars')}catch(e){}" +
+  "try{sessionStorage.removeItem('vp-nav')}catch(e){}" +
+  FACE_SCRIPT +
+  GLASS_HEAD;
 
 // 四张脸要追着改的页面元素。各页 STYLE 里这些颜色是写死的，这里排在它们后面盖过去。
 const FACE_PATCH_CSS = `
@@ -219,7 +237,7 @@ const FACE_PATCH_CSS = `
      苹方是系统字体，一定在；行楷、魏碑这些本机没装就会退回宋体，所以没用。
      字重、字距、行高得一起改 —— 只换字体名还是那个骸架。
      字距给最后一个字也加了右边距，用 padding-left 把居中找回来。 */
-  .title { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  .title { font-family: var(--vp-font-serif);
     font-weight: 200; font-size: 34px; letter-spacing: 0.62em; padding-left: 0.62em; line-height: 1.3; }
   .title.title-sm { font-size: 24px; letter-spacing: 0.42em; padding-left: 0.42em; }
   /* 副标跟着疏开一点，和标题的留白对得上 */
@@ -246,9 +264,32 @@ const FACE_PATCH_CSS = `
 `;
 
 export const CHROME_CSS = `
-  main { position: relative; }
+  /* 12-11 小满：「改成衬线体」。
+     一个变量管全站：正文字体走这个栈。iOS 上第一条 Songti SC 一定在，
+     Windows/安卓没装就依次退到思源宋体、SimSun，最后是一般的 serif。
+     底栏/菜单那种小字也用它（不然一页里两种字体，看着拼贴）。 */
+  :root {
+    --vp-font-serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC",
+      "Noto Serif SC", SimSun, Georgia, "Times New Roman", serif;
+  }
+  body { font-family: var(--vp-font-serif); }
+  /* 宽度跟着屏幕走，不跟着内容走：自定义页拖动滑杆时整页会被横向拖到屏幕外
+     （12-10 小满：「随便拖动一下会滑到界外」）。横向溢出直接关死，
+     再关掉 iOS 的文字自动放大，输入框聚焦时整页不会再「变大一点」。 */
+  html, body { max-width: 100%; overflow-x: hidden; overscroll-behavior-x: none;
+    -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  /* iPhone 的刘海和 home 条：所有页面都开了 viewport-fit=cover，
+     内容统一躲开这两块（不躲的话顶部会被刘海咬、底部会被导览压）。
+     固定的底栅/返回键各自再按 env 让一次，见 tabs.js。 */
+  body { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+    /* 只让上下滑：iOS 上「随便拖一下整页跑到屏幕外」是捏合/横向拖出来的，
+       这里把横向拖动和缩放关掉（页面本来就该整屏宽）。 */
+    touch-action: pan-y; }
+  /* 任何东西都不许把版心撑宽 */
+  img, video, canvas, iframe, svg { max-width: 100%; }
+  main { position: relative; max-width: 100%; }
   /* 右上角三条杠，展开后三条变成一个叉。字体、间距都写死，不吃所在页面的样式 */
-  .vp-menu, .vp-menu * { box-sizing: border-box; font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  .vp-menu, .vp-menu * { box-sizing: border-box; font-family: var(--vp-font-serif);
     letter-spacing: normal; text-transform: none; line-height: 1.4; }
   .vp-menu { position: absolute; top: 14px; right: 12px; z-index: 20; margin: 0; padding: 0; }
   .vp-menu.vp-menu-fixed { position: fixed; top: 10px; right: 10px; z-index: 9990; }
@@ -290,6 +331,10 @@ export const CHROME_CSS = `
   .vp-menu-btn:focus-visible, .vp-menu-panel a:focus-visible { outline: 2px solid #4d4d4d; outline-offset: 2px; }
   @keyframes vp-menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.96); } to { opacity: 1; transform: none; } }
 
+  /* ── 换页：不淡了 ──
+     12-10 小满：「切换页面就像卡死」（iPhone 截图里底栏只剩半截、还压着上一页的返回键）。
+     叠化是在 body 上做 opacity 动画，iOS 上 fixed 的底栅跟着重绘，换页那一下会出这种
+     半截残影。直接切，什么都不动：快，也不会花。 */
   /* 星星转场 */
   html.vp-stars-in body::after { content: ''; position: fixed; inset: 0; z-index: 99998; pointer-events: none;
     background: linear-gradient(160deg, #ebebeb 0%, #dddddd 55%, #e9e9e9 100%);
@@ -331,7 +376,7 @@ export const CHROME_CSS = `
     .vp-veil::before, .vp-menu-panel { animation: none; }
     .vp-bars i { transition: none; }
   }
-${FACE_CSS}${FACE_PATCH_CSS}${FLOURISH_CSS}${STAR_ENTRY_CSS}${TABS_CSS}`;
+${FACE_CSS}${FACE_PATCH_CSS}${FLOURISH_CSS}${STAR_ENTRY_CSS}${TABS_CSS}${GLASS_CSS}${LENS_CSS}`;
 
 // 放在 </body> 前：铺上夜空的星星层，菜单点外面收起，站内链接和菜单里的外部页面走星星转场，固定的菜单可以拖
 import { PWA_SCRIPT } from './pwa.js';
@@ -341,6 +386,15 @@ export const CHROME_SCRIPT = `(function () {
   var SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l2.6 6.1 6.6.6-5 4.4 1.5 6.5L12 16.7 6.3 20.1l1.5-6.5-5-4.4 6.6-.6z"/></svg>';
   var root = document.documentElement;
   var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  // 壁纸层：一张 fixed 的图，五个页面同一个大小、滚动时不动（贴在 <html> 下，
+  // 所以 body 的 padding 也影响不到它）。图本身来自 --vp-lg-bg。
+  if (!document.querySelector('.vp-wallpaper')) {
+    var wall = document.createElement('div');
+    wall.className = 'vp-wallpaper';
+    wall.setAttribute('aria-hidden', 'true');
+    document.documentElement.insertBefore(wall, document.body);
+  }
 
   // 夜空的星星层：白天 --star 是 0，整层透明；入夜浮上来，在最上面。不挡点击
   if (!document.querySelector('.sky')) {
@@ -420,6 +474,15 @@ export const CHROME_SCRIPT = `(function () {
   }
 
   function veil(count, step) {
+    // 12-09 小满：切换动画不要了。留个空壳，调用方不用改。
+    var v = document.createElement('div');
+    v.className = 'vp-veil instant';
+    v.setAttribute('aria-hidden', 'true');
+    v.style.display = 'none';
+    return v;
+  }
+
+  function veilOld(count, step) {
     var v = document.createElement('div');
     v.className = 'vp-veil';
     v.setAttribute('aria-hidden', 'true');
@@ -467,7 +530,8 @@ export const CHROME_SCRIPT = `(function () {
   }
 
   // 进场：盖着的那层换成带星星的雾面，闪几下再淡出
-  if (root.classList.contains('vp-stars-in')) {
+  // 12-09：转场关掉，这里永远不进（想恢复就还原这一行）
+  if (false && root.classList.contains('vp-stars-in')) {
     try { sessionStorage.removeItem(KEY); } catch (err) {}
     var arrive = veil(reduce ? 0 : 6, 0.08);
     arrive.classList.add('instant', 'on');
@@ -494,37 +558,38 @@ export const CHROME_SCRIPT = `(function () {
     }
   }
 
-  // 离场：先盖上雾面、星星闪出来，再跳。站外链接只有带 data-stars 的（菜单里的外部页面）才走
+  // 离场：直接跳，什么都不做。
+  // 12-09 那版在这里 setTimeout 了 2000ms，还留了 vp-stars 记号（新页盖一层灰
+  // 1.6 秒）；12-10 又试过 body 淡出 → 停在 iOS 上会把 fixed 的底栅画成半截。
+  // 现在一律直接跳：快，也不会花。
   var leaving = false;
+  function go(url) {
+    // 直接跳：不淡出、不等。iOS 上 body 一淡，fixed 的底栅会重绘出半截残影。
+    location.href = url.href;
+  }
+
   document.addEventListener('click', function (e) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     var a = e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a || a.target || a.hasAttribute('download') || a.hasAttribute('data-no-stars')) return;
+    if (!a || a.target || a.hasAttribute('download')) return;
     var raw = a.getAttribute('href') || '';
     if (raw.charAt(0) === '#') return;
     var url;
     try { url = new URL(a.href, location.href); } catch (err) { return; }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
     var same = url.origin === location.origin;
-    var outside = a.hasAttribute('data-stars');
-    if (!same && !outside) return;
-    if (same && url.pathname === location.pathname && url.search === location.search && url.hash) return;
-    e.preventDefault();
+    if (!same) {
+      // 站外（菜单里那些带 data-stars 的页面）：照常跳，不叠化
+      if (!a.hasAttribute('data-stars')) return;
+      e.preventDefault();
+      location.href = url.href;
+      return;
+    }
+    if (url.pathname === location.pathname && url.search === location.search) return;
     if (leaving) return;
+    e.preventDefault();
     leaving = true;
-    // 进场动画只给本项目的页面留记号。同域名下的别的程序（比如 /music）不认这个记号，留着会在之后乱触发
-    if (same && !outside) { try { sessionStorage.setItem(KEY, '1'); } catch (err) {} }
-    var leave = veil(reduce ? 0 : 12, 0.06);
-    void leave.offsetWidth;
-    leave.classList.add('on');
-    setTimeout(function () { location.href = url.href; }, reduce ? 150 : 2000);
-    // 过了好一会儿还在这一页（比如点的是下载链接，页面没换），就把雾面撕掉，不然会一直盖着
-    setTimeout(function () {
-      leaving = false;
-      try { sessionStorage.removeItem(KEY); } catch (err) {}
-      leave.classList.remove('on');
-      setTimeout(function () { leave.remove(); }, 400);
-    }, 6000);
+    go(url);
   });
 
   // 从后退缓存回来时把盖着的东西清掉
@@ -539,4 +604,6 @@ export const CHROME_SCRIPT = `(function () {
 ${FLOURISH_SCRIPT}
 ${STAR_ENTRY_SCRIPT}
 ${PWA_SCRIPT}
-${TABS_SCRIPT}`;
+${TABS_SCRIPT}
+${GLASS_SCRIPT}
+${LENS_SCRIPT}`;

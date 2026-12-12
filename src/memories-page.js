@@ -68,21 +68,38 @@ function memoryCards() {
     console.error('memories: 数不清记忆', err.message);
   }
   const M = '/memories/manage';
+  // 12-09 小满：按「短期 → 长期」排，顺序和注入位置对得上。
+  // 越靠前变得越快、注入得越晚（越靠后越靠近这一轮的话）；
+  // 越靠后越稳定、注入得越早（越靠前，越吃缓存）。
+  let prof = null;
+  try {
+    prof = getProfile();
+  } catch {}
+  const profText = String(prof?.content ?? '').trim();
   const rows = [
-    ['指令', '他是谁、怎么说话。摆在每次请求最前面',
-      hasPrompt ? '已经写了' : '还没写', `${M}/prompt`],
-    ['条目记忆', '每一轮都注入，所以要短。生日、固定约定、东西放哪儿',
-      `${c.entries} 条`, `${M}/entries`],
-    ['长期资料', '只注入标题，正文要读的时候再翻。人物设定、说明书',
-      `${c.docs} 份`, `${M}/docs`],
+    // ── 短期：每天、每轮都在变 ──
+    ['日记', '一天一篇。最近几篇的全文进每轮，放在最后一句之前',
+      `${c.journal} 篇`, '/diary'],
     ['信息卡', '按主题持续追写。聊到哪一项就把那张翻开看',
       `${c.cards} 张`, `${M}/cards`],
+    // ── 中期：一周 / 偶尔改 ──
+    ['关系画像', '它自己从那几篇日记里归纳的「我们现在的样子」。一周一版，版本都留着',
+      profText ? `${Array.from(profText).length} 字 · ${formatWhen(prof?.updatedAt)}` : '还没生成',
+      `${PREFIX}/profile`],
+    ['条目记忆', '每一轮都注入，所以要短。生日、固定约定、东西放哪儿',
+      `${c.entries} 条`, `${M}/entries`],
+    // ── 长期：很少变，摆在前头 ──
     ['世界书', '常驻或关键词激活。六个注入位置、优先级、预算',
       `${w.books} 本 · ${w.entries} 条`, `${M}/books`],
-    ['日记', '一天一篇。最近几篇进每轮，老的靠召回',
-      `${c.journal} 篇`, `${M}/journal`],
+    ['长期资料', '只注入标题，正文要读的时候再翻。人物设定、说明书',
+      `${c.docs} 份`, `${M}/docs`],
+    ['指令', '他是谁、怎么说话。摆在每次请求最前面',
+      hasPrompt ? '已经写了' : '还没写', `${M}/prompt`],
+    // 12-09：导入入口合并成一条，放到「设置 → 退出登录」上面（见 me-page.js）
   ];
-  return rows.map(([name, what, val, href]) =>
+  // 关系画像不占一行——它直接摆在那一段真正的位置上（信息卡之后、条目之前），
+  // 卡片上就是当前这一版全文，点进去看历史版本。
+  const items = rows.map(([name, what, val, href]) =>
     `<a class="lib" href="${href}">
       <div class="lib-in">
         <span class="lib-name">${escapeHtml(name)}</span>
@@ -90,7 +107,8 @@ function memoryCards() {
         <span class="lib-sub">${escapeHtml(val)}</span>
       </div>
       <span class="lib-go" aria-hidden="true">›</span>
-    </a>`).join('');
+    </a>`);
+  return items.join('');
 }
 
 function libraries() {
@@ -117,6 +135,13 @@ function libraries() {
     // 这一页就是记忆库的列表，以后多一个库往这儿添一条。
   ];
 }
+
+import { getProfile, listProfileHistory } from './mem-profile.js';
+import { formatDate, formatDateTime } from './wall-time.js';
+
+const formatWhen = (ts) => (Number(ts) ? formatDateTime(Number(ts)).slice(0, 16) : '');
+
+// 关系画像在列表里占一行（只显示字数和更新时间），全文和历次版本在 /memories/profile。
 
 function renderList() {
   return libraries()
@@ -278,15 +303,52 @@ function layout(body) {
 <title>\u8bb0\u5fc6 \u00b7 \u6668\u66ae\u661f</title>
 <script>${HEAD_SCRIPT}</script>
 <style>${STYLE}${CHROME_CSS}${TABS_CSS}
-  .lib{display:flex;align-items:center;gap:12px;margin-bottom:11px;padding:16px 17px;
-    background:#fdfdfd;border:1px solid #e4e4e4;border-radius:18px;color:inherit;
-    text-decoration:none;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-  .lib:active{background:#f4f4f4}
-  .lib-in{flex:1;min-width:0}
-  .lib-name{display:block;font-size:17px;font-weight:600;color:#1a1a1a}
-  .lib-what{display:block;margin-top:5px;font-size:13px;line-height:1.65;color:#5e5e5e}
-  .lib-sub{display:block;margin-top:6px;font-size:12px;color:#9a9a9a}
-  .lib-go{flex:none;color:#b0b0b0;font-size:20px}
+  /* 12-09 小满：方框又多又丑、字偏大。统一成「浅底无框 + 小一号字」。 */
+  body { font-size: 14px; }
+  .lib { display:flex; align-items:center; gap:12px; margin-bottom:2px; padding:14px 12px;
+    background:transparent; border:none; border-radius:14px; color:inherit;
+    text-decoration:none; box-shadow:none }
+  .lib:active { background:#f6f6f6 }
+  .lib-in { flex:1; min-width:0 }
+  .lib-name { display:block; font-size:15px; font-weight:500; color:var(--ink) }
+  .lib-what { display:block; margin-top:3px; font-size:12.5px; line-height:1.6; color:#6f6f6f }
+  .lib-sub { display:block; margin-top:4px; font-size:11.5px; color:#a0a0a0 }
+  .lib-note { border:none; background:#efefef; color:#8a8a8a }
+  .lib-go { flex:none; color:#c4c4c4; font-size:16px }
+  .card { background:#f7f7f7; border:none; border-radius:14px; box-shadow:none; padding:14px 15px }
+  .card h2 { font-size:12.5px; font-weight:600; color:#6f6f6f }
+  .card p { font-size:12.5px; color:#6f6f6f }
+  .hint { background:#f2f2f2; border:none; border-radius:12px; font-size:12px; color:#5f5f5f }
+  .sec { border:none; background:#efefef; color:#6f6f6f }
+  .parts li { border-bottom:1px solid #ededed; font-size:12.5px }
+  .foot { font-size:11.5px; color:#a8a8a8 }
+  /* 标题下面那段解释不要了；「12 条 / 3 份」这种计数留着（12-09 小满）。 */
+  .lib-what { display: none }
+  /* 关系画像 */
+  .prof { display: block; margin: 0 0 18px; padding: 15px 16px; background: #f7f7f7;
+    border-radius: 14px; color: inherit; text-decoration: none; }
+  .prof:active { background: #f0f0f0; }
+  .prof-h { position: relative; margin: 0 0 8px; padding-right: 16px;
+    font-size: 12.5px; font-weight: 600; color: #6f6f6f; }
+  .prof-t { font-weight: 400; color: #a0a0a0; }
+  .prof-go { position: absolute; right: 0; top: -2px; color: #c4c4c4; font-size: 15px; }
+  .prof-b { margin: 0; font-size: 13px; line-height: 1.75; color: #4a4a4a; white-space: pre-wrap; }
+
+  /* 画像的版本页 */
+  .pv { margin: 0 0 12px; padding: 14px 15px; background: #f7f7f7; border-radius: 14px; }
+  .pv.now { background: #f2f2f2; }
+  .pv-h { margin-bottom: 8px; font-size: 12px; color: #8a8a8a; }
+  .pv-tag { margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+    background: #e4e4e4; color: #5f5f5f; font-size: 10.5px; }
+  .pv-b { margin: 0; font-size: 13px; line-height: 1.75; color: #4a4a4a; white-space: pre-wrap; }
+  .pv-sect { margin: 24px 0 10px; font-size: 12.5px; font-weight: 600; color: #8a8a8a; }
+  .empty { margin: 30px 0; text-align: center; font-size: 13px; color: #9a9a9a; }
+  /* 每条之间一条淡灰细线，两头内缩——不是通屏的一道（12-09 小满）。 */
+  .lib { position: relative }
+  .lib + .lib::before {
+    content: ''; position: absolute; top: 0; left: 14px; right: 14px;
+    height: 1px; background: #efefef;
+  }
 </style>
 </head>
 <body><main>${renderMenu(PREFIX)}${body}</main>
@@ -295,7 +357,6 @@ ${renderTabs(PREFIX)}
 </html>`;
 }
 
-import { notesBooksCard } from './notes-books.js';
 
 export function registerMemoriesRoutes(app, { requireBasicAuth }) {
   app.get(PREFIX, requireBasicAuth, (req, res) => {
@@ -308,10 +369,50 @@ export function registerMemoriesRoutes(app, { requireBasicAuth }) {
         )}</p>
       </header>
       ${memoryCards()}
-      ${notesBooksCard()}
       ${renderList()}
+      <a class="lib" href="${PREFIX}/manage/settings">
+        <div class="lib-in">
+          <span class="lib-name">设置</span>
+          <span class="lib-sub">每轮上限 · 语义索引 · 导入</span>
+        </div>
+        <span class="lib-go" aria-hidden="true">›</span>
+      </a>
       <p class="foot">\u4ee5\u540e\u88c5\u4e86\u65b0\u7684\u8bb0\u5fc6\u5e93\uff0c\u5c31\u5f80\u8fd9\u4e00\u9875\u6dfb\u4e00\u6761\u3002</p>`)
     );
+  });
+
+  // 关系画像：当前这一版 + 所有历史版本（关系会变，每一版都留着）
+  app.get(`${PREFIX}/profile`, requireBasicAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    let current = null;
+    let history = [];
+    try {
+      current = getProfile();
+    } catch {}
+    try {
+      history = listProfileHistory(100);
+    } catch {}
+    const block = (content, when, isNow) =>
+      `<article class="pv${isNow ? ' now' : ''}">
+        <div class="pv-h">${escapeHtml(when)}${isNow ? ' <span class="pv-tag">当前</span>' : ''}</div>
+        <p class="pv-b">${escapeHtml(content)}</p>
+      </article>`;
+    const old = history
+      .filter((h) => !current || Number(h.created_at) !== Number(current.updatedAt))
+      .map((h) => block(h.content, formatWhen(h.created_at), false))
+      .join('');
+    const body = `<header class="hero">
+        <h1 class="title">\u5173\u7cfb\u753b\u50cf</h1>
+        <p class="subtitle" lang="en">Us <span aria-hidden="true">\u2726</span> ${escapeHtml(AI_NAME)}</p>
+      </header>
+      ${
+        current
+          ? block(current.content, `${formatWhen(current.updatedAt)}`, true)
+          : '<p class="empty">还没生成过画像。攒够日记之后，每周会自动写一版。</p>'
+      }
+      ${old ? `<h2 class="pv-sect">\u4ee5\u524d\u7684\u7248\u672c</h2>${old}` : ''}
+      <p class="foot"><a href="${PREFIX}">\u2039 \u56de\u8bb0\u5fc6</a></p>`;
+    res.send(layout(body));
   });
 
   // Latent 详情。没配就 404，和列表里置灰那条对得上。

@@ -278,7 +278,7 @@ function sameOrigin(req) {
 }
 
 function errorPage(message) {
-  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>出错了</title></head><body style="margin:0;padding:48px 20px;font-family:-apple-system,'PingFang SC',sans-serif;color:#252525;background:#f2f2f2">
 <p>${escapeHtml(message)}</p><p><a href="/moments/profile#app-icon" style="color:#4d4d4d">回到自定义</a></p></body></html>`;
 }
@@ -318,7 +318,9 @@ export function registerAppIconRoutes(app, { requireBasicAuth }) {
       JSON.stringify({
         name: APP_NAME,
         short_name: APP_NAME,
-        start_url: '/moments',
+        // 从主屏幕打开落到主页，不是动态。12-09 小满：每次打开 PWA 都是动态。
+        // 改完要删掉主屏幕图标再加一次——iOS 会把 manifest 和图标一起缓存。
+        start_url: '/home',
         scope: '/',
         // browser：从主屏幕打开也还是在 Safari 里，不单独全屏，登录状态和 Safari 共用
         display: 'browser',

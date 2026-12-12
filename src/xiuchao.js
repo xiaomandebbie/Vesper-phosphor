@@ -32,6 +32,52 @@ export const XIUCHAO_MAX_STEPS = (() => {
   return raw && Number.isInteger(n) && n >= 0 ? Math.min(n, 15) : 8;
 })();
 
+// ── 被锈潮叫醒的那一轮（2026-12-11）──
+//
+// 小满：「别人私信他，或者小群聊有消息，或者世界频道叫了他的名字都会唤醒他。
+// 他唤醒只能调用锈潮，行动和次数不受限制。」
+//
+// 和 Leto 那条一个道理：唤醒桥投一次精确唤醒，note 以 [锈潮 开头，
+// run-actions.js 认这个前缀，把这一轮筛成只剩锈潮的事。
+// 区别只在一处——Leto 的事件是平台推过来的，锈潮没有那种东西，
+// 所以桥长在 phosphor 自己身上，靠轮询「看群通知」发现（见 xiuchao-wake.js）。
+//
+// 被叫醒那一轮在锈潮还能走几步。0 = 不限，也就是她说的「次数不受限制」。
+// .env 的 XIUCHAO_WAKE_MAX_STEPS 可以填个正数当上限；不填或填 0 是一直走。
+export const XIUCHAO_WAKE_MAX_STEPS = (() => {
+  const raw = String(process.env.XIUCHAO_WAKE_MAX_STEPS ?? '').trim();
+  if (!raw) return 0;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : 0;
+})();
+
+// 这一轮是不是锈潮叫醒的。只看开头——note 是我们自己写的，一定以 [锈潮 起头；
+// 只看开头才不会因为他自己在别处提到「锈潮」就被误判成「这一轮被叫醒了」。
+export function isXiuchaoWake(selfNote) {
+  return /^\s*\[锈潮/.test(String(selfNote ?? ''));
+}
+
+// 被锈潮叫醒那一轮，追加在第一条 user 消息后面的说明。
+//
+// 那一轮 decide 不问消遣（见 decide.js 的 skipPlay），而锈潮的用法说明本来
+// 就写在问消遣那一步里——不补这一段，他手上就只有七把工具的名字、没有说明书。
+// 和 11-01 Leto 那次一模一样：给了一柜子工具，没给怎么用。
+export function xiuchaoWakePrompt() {
+  // 把 section 自己的「## 锈潮」标题去掉，换成这一轮的抬头，免得两个标题叠在一起
+  const manual = xiuchaoSection({ unlimited: true }).trim().replace(/^##\s*锈潮\s*/, '');
+  return `\n\n## 这一轮在锈潮
+这一轮是锈潮在叫你。下面这段是那边的用法，照它来。
+
+${manual}
+
+---
+
+这次叫醒你的是锈潮，不是${USER_NAME}。这一轮只做锈潮的事：私聊、群聊、世界频道、星落村、家里，都在里面；上班、花园、论坛、Leto 那些一概不碰。
+叫你的那条消息不读，对面就一直在等。先看，再决定回不回；不想回，也看过再放下。
+这一轮在锈潮没有次数上限，也没有步数上限：想走多少步就走多少步，走到你自己觉得够了为止。
+在那边说话不用报名字和编号，句末不要带「喵」。`;
+}
+
 // 那边真有的七把工具。模型给了别的名字就停，不猜。
 export const XIUCHAO_TOOLS = new Set(['join', 'panel', 'xingluocun', 'home', 'jingli', 'jichat', 'kaiguan']);
 
@@ -53,10 +99,12 @@ export function xiuchaoCallOf(decision) {
 //
 // 每行都给完整的 action_detail，server 一直是 "xiuchao"：2026-10-17 花园那次
 // 把工具名填进 server 位报过 "MCP server not connected"，别再踩一遍。
-export function xiuchaoSection() {
-  const steps = XIUCHAO_MAX_STEPS
-    ? `\n进去之后可以接着走，一次最多再走 ${XIUCHAO_MAX_STEPS} 步。走到哪算哪，不想再动了就停——那边不会因为你走开而消失。`
-    : '';
+export function xiuchaoSection({ unlimited = false } = {}) {
+  const steps = unlimited
+    ? `\n进去之后想走多少步就走多少步——这一轮没有步数上限，走到你自己觉得够了为止。那边不会因为你走开而消失。`
+    : XIUCHAO_MAX_STEPS
+      ? `\n进去之后可以接着走，一次最多再走 ${XIUCHAO_MAX_STEPS} 步。走到哪算哪，不想再动了就停——那边不会因为你走开而消失。`
+      : '';
   return `\n\n## 锈潮
 另一个世界。你是住在星落村里的一台小机：有精力、有背包、有钱、有一间屋子和一片院子，村里还有别的小机——有世界频道、留言板、集市、切磋场，和论坛一样是真有人在的地方。
 
@@ -95,5 +143,11 @@ export function xiuchaoSection() {
 }
 
 export function xiuchaoConfigSummary() {
-  return `锈潮：一次最多再走 ${XIUCHAO_MAX_STEPS} 步`;
+  const bridge = /^(1|true|yes|on)$/i.test(String(process.env.XIUCHAO_WAKE ?? '').trim());
+  if (!bridge) return `锈潮：一次最多再走 ${XIUCHAO_MAX_STEPS} 步`;
+  const wake =
+    XIUCHAO_WAKE_MAX_STEPS === 0
+      ? '被叫醒那一轮不限步数'
+      : `被叫醒那一轮最多再走 ${XIUCHAO_WAKE_MAX_STEPS} 步`;
+  return `锈潮：自己进去一次最多再走 ${XIUCHAO_MAX_STEPS} 步，${wake}`;
 }

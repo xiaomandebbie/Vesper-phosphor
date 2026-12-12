@@ -29,23 +29,25 @@
 // 对不上的代价不对称：多补只是重复一句，少补就是断层。所以阈值取得宽。
 
 import { getRecentConversation } from './state.js';
+import { listWindows } from './chat-windows.js';
 import { clipText, toWellFormed } from './text.js';
 import { formatDateTime } from './wall-time.js';
 
 const USER_NAME = process.env.USER_DISPLAY_NAME || 'user';
 
-// 往回看几条 conversation_log。.env 的 CROSS_FRONT_LOOKBACK 可改，不填 = 全部。
+// 往回看几条 conversation_log。.env 的 CROSS_FRONT_LOOKBACK 可改，不填 200。
+// 12-09：从"全部"收到 200——全量注入每轮两万 token，换成了"最近一段 + 记忆库检索"。
 const LOOKBACK = (() => {
   const n = Number(String(process.env.CROSS_FRONT_LOOKBACK ?? '').trim());
-  return Number.isInteger(n) && n > 0 ? n : 100000;
+  return Number.isInteger(n) && n > 0 ? n : 200;
 })();
 
-// 最多补几条：不填 = 不限；填 0 = 关掉整个模块；正整数 = 上限。
+// 最多补几条：不填 = 24；填 0 = 关掉整个模块；正整数 = 上限。
 const MAX_INJECT = (() => {
   const raw = String(process.env.CROSS_FRONT_MAX ?? '').trim();
-  if (!raw) return Infinity;
+  if (!raw) return 24;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : Infinity;
+  return Number.isFinite(n) && n >= 0 ? n : 24;
 })();
 
 // 每条补进去的字数上限：不填 = 不截断（0 也是不截断）。
@@ -126,7 +128,7 @@ function dropLetoBeyondCap(rows) {
   return rows.filter((r) => !isLeto(r) || keep.has(`${r.ts}|${r.content}`));
 }
 
-export function elsewhereBlock(messages) {
+export function elsewhereBlock(messages, options = {}) {
   if (MAX_INJECT === 0) return null;
 
   let rows;
@@ -137,7 +139,29 @@ export function elsewhereBlock(messages) {
     return null;
   }
   if (!rows?.length) return null;
+  // 12-09 小满：Aru 自己的上下文它自己带；这儿只补「这个窗开始之后、别的前端说过的话」。
+  // 窗的起点 = 最近那个窗的 created_at。CROSS_FRONT_WINDOW=0 关掉这层过滤。
+  const windowMode = !/^(0|false|off|no)$/i.test(String(process.env.CROSS_FRONT_WINDOW ?? '').trim());
+  if (windowMode) {
+    let since = 0;
+    try {
+      const wins = listWindows();
+      if (wins.length) since = Number(wins[0].created_at) || 0;
+    } catch {
+      since = 0;
+    }
+    if (since > 0) {
+      rows = rows.filter((r) => Number(r.ts) >= since);
+      if (!rows.length) return null;
+    }
+  }
 
+  // 12-09：请求方自己的那些话不算「别处」——Aru 带它自己的历史，这里只补别人的。
+  const excludeSource = String(options.excludeSource ?? '').trim();
+  if (excludeSource) {
+    rows = rows.filter((r) => String(r.source ?? '').split('/')[0] !== excludeSource);
+    if (!rows.length) return null;
+  }
   const seen = clientText(messages);
   const missing = [];
   for (const row of rows) {
@@ -171,10 +195,10 @@ export function elsewhereBlock(messages) {
 
 // 跟在最后一条 user 消息末尾，和 injectDoing / injectPendingChat 同一个做法。
 // 放在那几段之前：它比它们变得勤，排在前面才不会把后面的缓存一起带废。
-export function injectElsewhere(messages) {
+export function injectElsewhere(messages, options = {}) {
   let block;
   try {
-    block = elsewhereBlock(messages);
+    block = elsewhereBlock(messages, options);
   } catch (err) {
     console.error('cross-front: 这轮不补:', err.message);
     return messages;

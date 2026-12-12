@@ -52,6 +52,8 @@ import { registerMeRoutes } from './me-page.js';
 import { registerMcpPage } from './mcp-page.js';
 import { registerEnvRoutes } from './env-ui.js';
 import { registerPushRoutes } from './push-ui.js';
+// 12-10：MCP 接进聊天。原来只 import 了 refreshMcpTools 却没调，缓存一直是空的。
+import { startMcpRefresh } from './mcp-tools.js';
 import { registerEchoRelay } from './echo-relay.js';
 import { registerChatRoutes } from './chat-page.js';
 
@@ -360,8 +362,11 @@ app.get('/health', requireBasicAuth, (req, res) => res.json({ ok: true, service:
 // 根路径：配了音乐就进外壳（换页不断歌），没配就直接去主页
 app.get('/', (req, res) => res.redirect(302, musicProxy ? '/app' : '/home'));
 
-app.listen(PORT, () =>
+app.listen(PORT, () => {
   console.log(
     `vesper listening on ${PORT}；主页：/home；日记页：${diaryPage ? '已开启' : '未配置'}；梦境页：/dreams；小酒馆：${barPage ? '/bar' : '未配置'}；小酒馆 MCP：${barMcp.enabled ? '/bar/mcp' : '未开（没配 BAR_MCP_TOKEN 或 Proof token）'}；记忆库：${memoryProxy ? `转发 ${memoryProxy}` : '未配置'}；音乐：${musicProxy ? `转发 ${musicProxy}，外壳 /app` : '未配置'}；星星罐：/moments/star-jar；钱包：/wallet${wallet.spendEnabled ? '' : '（没配 WALLET_SPEND_SECRET，扣款通知接口没开）'}；钱包 MCP：/wallet/mcp；笔记本：${notes.enabled ? `/notes（${notes.slugs.length} 本）` : '未开'}${notesMcp.enabled ? '；笔记 MCP：/notes/mcp' : '；笔记 MCP：未配 NOTES_MCP_TOKEN'}${wakeMcp.enabled ? `；约时间 MCP：/wake/mcp（最多挂 ${wakeMcp.maxPending} 个）` : '；约时间 MCP：未配 WAKE_MCP_TOKEN'}；共读书架：${books.enabled ? '/books' : '未配置（缺 BOOKS_UI_DIR）'}；共读 MCP：${booksMcp.enabled ? '/books/mcp' : '未开（没配 BOOKS_MCP_TOKEN）'}`
-  )
-);
+  );
+  // 监听起来了再去连 MCP：别让她的网页多等十几秒。
+  // 第一次连接是后台跑的，连好之后日志里会有「mcp: 接进聊天 N 个工具」。
+  startMcpRefresh();
+});

@@ -40,6 +40,7 @@ import {
   editEntry,
   deleteEntry,
   getEntry,
+  listEntries,
   describeNote,
   updatePrompt,
   todayDiary,
@@ -52,6 +53,62 @@ const ENABLED = !/^(0|false|off|no)$/i.test(String(process.env.NOTES_ENABLED ?? 
 
 // 一轮最多添几条。不设的话他兴头上来一次写二十条，笔记就成日记了。
 const MAX_ADD = 8;
+
+// ── 攻略查重（12-08） ──
+//
+// 小满：「他攻略会写重复的内容」。同一个门道换个说法又添一条，
+// 十几次之后攻略里全是「钓鱼要先走到水边」的五个版本，注入的 token 也跟着涨。
+// 所以添之前先跟这一本同一板块的旧条目比一遍：够像就不添，把新的并进旧那条。
+const DUP_THRESHOLD = 0.72;
+
+function bigrams(s) {
+  const t = String(s ?? '').replace(/\s+/g, '');
+  const out = new Set();
+  for (let i = 0; i < t.length - 1; i += 1) out.add(t.slice(i, i + 2));
+  return out;
+}
+
+function similarity(a, b) {
+  const A = bigrams(a);
+  const B = bigrams(b);
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const x of A) if (B.has(x)) hit += 1;
+  return hit / (A.size + B.size - hit);
+}
+
+// 并进旧那条：谁的内容包含谁就用长的，两边都有新东西才拼接。
+function mergeText(oldText, newText) {
+  const a = String(oldText ?? '').trim();
+  const b = String(newText ?? '').trim();
+  if (!a) return b;
+  if (!b) return a;
+  if (a.includes(b)) return a;
+  if (b.includes(a)) return b;
+  return `${a}\n${b}`;
+}
+
+// 在这一本同一板块里找最像的一条。没有够像的返回 null。
+function findSimilar(slug, section, text) {
+  let best = null;
+  let bestScore = 0;
+  const head = String(text ?? '').replace(/\s+/g, '').slice(0, 14);
+  for (const e of listEntries(slug, section)) {
+    if (e.section === 'diary') continue;
+    // 12-09：同一件事换个说法写两遍，字面相似度常常到不了 0.72
+    // （比如两条「星光晶每天全岛只有一颗…」）。开头的十几字一样，就当同一条。
+    const oldHead = String(e.content ?? '').replace(/\s+/g, '');
+    if (head.length >= 10 && (oldHead.includes(head) || head.includes(oldHead.slice(0, 14)))) {
+      return e;
+    }
+    const score = similarity(e.content, text);
+    if (score > bestScore) {
+      bestScore = score;
+      best = e;
+    }
+  }
+  return bestScore >= DUP_THRESHOLD ? best : null;
+}
 
 // 这一轮要动哪本笔记。没碰那四个游戏就返回 null。
 //
@@ -86,8 +143,13 @@ export function openNote(slug, messages) {
     '',
     describeNote(slug),
     '',
-    '这是你上次留给自己的——日记是那几天做过的事，攻略是摸到的门道，',
-    '疑惑是还没想通的。接着这些做，别把摸清过的路再趟一遍。',
+    '这是你上次留给自己的：日记是那几天做过的事，攻略是摸到的门道，',
+    '计划是上次说好这次先干什么，疑惑是还没想通的。',
+    '',
+    '读完先给自己定一句：这次照哪几条来、要试什么新的。',
+    '**别把已经摸清的路再趟一遍**——笔记里写过的顺序、价钱、失败条件，直接照着做；',
+    '碰上新东西再当场试，试完回来写进去。',
+    '',
     '跟笔记不一样的以眼前为准（那边可能改过），做完了再回来改那几条。',
   ].join('\n');
   console.log(`notes: 开工前读了《${titleOf(slug)}》`);
@@ -143,6 +205,30 @@ export async function closeNote(slug, messages, { did = true, results = null } =
     if (section === 'diary' && diaryOpened) {
       console.log(`notes: 《${titleOf(slug)}》今天的日记已经有了，这条归到攻略`);
       section = 'guide';
+    }
+
+    // 计划只收「还没做的」：带完成标记的不入库，免得待办里躺一堆办完的事。
+    // 12-09 小满：「笔记本的计划完成了就删掉」。
+    if (section === 'plan' && /(?:✅|✔|已完成|已经做完|做完了|搞定了|办完了)/.test(text)) {
+      console.log(`notes: 《${titleOf(slug)}》这条计划写着已经完成，不入库：${text.slice(0, 30)}`);
+      continue;
+    }
+
+    // 攻略/疑惑查重：够像就并进旧那条，不再添新的（见 DUP_THRESHOLD）
+    if (section !== 'diary') {
+      const dup = findSimilar(slug, section ?? 'guide', text);
+      if (dup) {
+        try {
+          editEntry(dup.id, mergeText(dup.content, text), 'assistant');
+          done.edited += 1;
+          console.log(
+            `notes: 《${titleOf(slug)}》和 #${dup.id} 撞了（相似 ${similarity(dup.content, text).toFixed(2)}），并进旧那条`
+          );
+          continue;
+        } catch (err) {
+          console.error(`notes: 《${titleOf(slug)}》并进 #${dup.id} 没成，改成新添一条`, err.message);
+        }
+      }
     }
 
     try {
@@ -206,8 +292,11 @@ export async function closeNote(slug, messages, { did = true, results = null } =
       );
       continue;
     }
-    if (before.section === 'diary' && !canEdit(before)) {
-      console.log(`notes: 《${titleOf(slug)}》#${id} 是往期日记，不删`);
+    // 日记（今天和往期都算）只能追加，不能删。
+    // 12-08：他会把今天那条删掉再 add 一条新的，前面追过的几行就跟着没了。
+    // 往期本来就是封的；今天这条也一起锁，要改就 edit 在末尾追。
+    if (before.section === 'diary') {
+      console.log(`notes: 《${titleOf(slug)}》#${id} 是日记，只能追加不能删，跳过`);
       continue;
     }
     deleteEntry(id);

@@ -10,6 +10,7 @@ import { observeUserMessage, doingBlock } from './doing.js';
 import { repairMessages } from './message-repair.js';
 import { listPending, markPendingRead } from './chat-queue.js';
 import { injectElsewhere } from './cross-front.js';
+import { augmentMessages } from './memory-inject.js';
 // 攒着的话前面要标一个「MM-DD HH:mm」（见 injectPendingChat）
 import { formatDateTime } from './wall-time.js';
 
@@ -70,7 +71,10 @@ routingTable['uranus'] = { ...clientUpstream, source: 'uranus' };
 // DSH 专用：上游和 aru-chat 完全一样，只把记进 log 的来源固定成 dsh。
 // 这样 conversation_log 里能分出「这句是在 DSH 说的」，注入到别的端时也带 [dsh]。
 // source 仍然是 client，所以照常记录、照常走 cross-front 补差。
-routingTable['dsh'] = { ...clientUpstream, conversationSource: 'dsh' };
+// 12-09：记忆注入只给「自己不带记忆」的线路。
+// Aru 那边调用模型时自己有和晨暮星同一套记忆逻辑，这边再注入一遍就是双份；
+// DSH 不会，所以 dsh 这条线路要注入。
+routingTable['dsh'] = { ...clientUpstream, conversationSource: 'dsh', memory: 'inject' };
 
 function requireGatewayAuth(req, res, next) {
   const auth = req.headers['authorization'];
@@ -132,7 +136,16 @@ function recordUserMessage(messages, source) {
   if (!Array.isArray(messages) || !messages.length) return;
   const last = messages[messages.length - 1];
   if (!last || last.role !== 'user') return;
-  const cleaned = stripInjectedBlocks(last.content);
+  // 攒着的几句话合递上来时，前面带「【12-09 21:53】」这种时间戳（见 chat-bus 的 joinPending）。
+  // 模型要看到时间，但**存进库的应当是原文**——不然刷新后气泡里会顶着一串时间戳。
+  // 她发的图现在是数组型 content（文字 + image_url 片段），存库只留文字
+  const rawText = Array.isArray(last.content)
+    ? last.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n')
+    : last.content;
+  const cleaned = stripInjectedBlocks(rawText)
+    .replace(/^【\\d{2}-\\d{2} \\d{2}:\\d{2}】\\s*/gm, '')
+    .replace(/【\\d{2}-\\d{2} \\d{2}:\\d{2}】\\s*/g, ' ')
+    .trim();
   if (!cleaned) return;
   const context = isDrivesEnabled() ? drivesContext() : [];
   try {
@@ -417,7 +430,17 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
   // 放在所有注入之前、对所有线路生效：孤立的 tool 消息和聊天还是唤醒无关，
   // 哪条路带着它上去都会被上游拒，而且坏序列一旦进了历史就每轮都带着。
   messages = repairMessages(messages);
-  if (recordConversation) messages = injectElsewhere(messages);
+
+  // 记忆（条目 + 世界书 + 目录 + 召回 + 最近日记）：只给 route.memory === 'inject' 的线路。
+  // Aru 自己带记忆，从这边再注入就重复了；DSH 不带，所以要注入。
+  if (route.memory === 'inject') {
+    try {
+      messages = await augmentMessages(messages);
+    } catch (err) {
+      console.error('gateway: 记忆注入失败，这一轮不加（不影响对话）:', err.message);
+    }
+  }
+  if (recordConversation) messages = injectElsewhere(messages, { excludeSource: route.conversationSource });
 
   // 小酒馆（见 proof-gateway.js）：只管聊天这条线路。
   // 每轮读一次 Proof 状态追在输入末尾；断片期间把那段从模型可见输入里捡掉。
@@ -475,10 +498,12 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
     source
       .pipe(
         makeAssistantCapture((text) => {
-          const trimmed = text.trim();
-          if (!trimmed) return;
+          // 12-09：自建前端调工具时，第一跳的「正文」就是 <aru-tool …> 那一坨。
+          // 那不是给人看的话，写进库会在聊天记录里变成一条 XML 气泡（她 20:54 撞上了）。
+          const cleaned = text.replace(/<aru-tool[\s\S]*?<\/aru-tool\s*>/gi, '').trim();
+          if (!cleaned) return;
           try {
-            addConversationMessage(AI_NAME, trimmed, conversationSource);
+            addConversationMessage(AI_NAME, cleaned, conversationSource);
           } catch (err) {
             console.error('gateway: addConversationMessage(assistant) failed:', err.message);
           }

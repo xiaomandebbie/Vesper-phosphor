@@ -151,7 +151,7 @@ function rewriteLocation(value, base) {
 }
 
 function errorPage(message) {
-  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>heartbeat · 晨暮星</title><script>${HEAD_SCRIPT}</script><style>${CHROME_CSS}
   body { margin: 0; min-height: 100vh; font-family: -apple-system, "PingFang SC", sans-serif; color: var(--ink); }
   main { max-width: 600px; margin: 0 auto; padding: 80px 16px; }

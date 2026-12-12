@@ -43,7 +43,16 @@
 //
 // 读不到 GATEWAY_API_KEY 就整个不挂，/chat 页退回原来的样子（输入框发不出去）。
 // 不装作能用：那把 key 就在本机 .env 里，和网关读的是同一个。
-import { getRecentConversation, addConversationMessage } from './state.js';
+import db, { getRecentConversation, addConversationMessage } from './state.js';
+import express from 'express';
+import { execFileSync } from 'node:child_process';
+import { describeUpload } from './upload-desc.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { recordFeedback } from './memory-vectors.js';
+import { setToolOmitted } from './memory-tools.js';
+// 12-10：+ 菜单那份 MCP 名单用真名字（见下面 /chat/api/mcp 的注释）。
+import { mcpServers } from './mcp-tools.js';
 import { listWindows, listWindowMessages } from './chat-windows.js';
 import { attachTraces } from './chat-trace.js';
 import {
@@ -99,6 +108,39 @@ function askedWindow(req) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+// MCP 开关：记在 meta 里（关掉的服务器，接工具时跳过）
+// 用 ffmpeg 压图：长边 1280、jpeg 质量 4。压不动就返回 false，调用方存原图。
+function compressImage(src, out) {
+  try {
+    execFileSync(
+      process.env.FFMPEG_BIN || '/usr/bin/ffmpeg',
+      ['-y', '-hide_banner', '-loglevel', 'error', '-i', src, '-vf', "scale='min(1280,iw)':-2", '-frames:v', '1', '-update', '1', '-q:v', '4', out],
+      { timeout: 20000 }
+    );
+    return fs.existsSync(out) && fs.statSync(out).size > 0;
+  } catch (err) {
+    console.error('chat: 压图失败', err.message);
+    return false;
+  }
+}
+export function isMcpOff(name) {
+  try {
+    const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(`mcp_off_${name}`);
+    return row?.value === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setMcpOff(name, off) {
+  try {
+    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)')
+      .run(`mcp_off_${String(name)}`, off ? '1' : '0');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
 export function registerEchoRelay(app, { requireBasicAuth }) {
   if (!gatewayKey()) {
     console.log('chat: 读不到 GATEWAY_API_KEY，聊天没接上');
@@ -110,9 +152,44 @@ export function registerEchoRelay(app, { requireBasicAuth }) {
   app.get('/chat/api/history', requireBasicAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
+      // 带 ?at=<ts>：从「打开来源对话」跳进来，要那条附近的，不是最后八十条。
+      const at = Number(String(req.query.at || '').trim());
+      if (Number.isFinite(at) && at > 0) {
+        const pick = (sql, args) => {
+          try {
+            return db.prepare(sql).all(...args);
+          } catch {
+            return [];
+          }
+        };
+        const cols = 'ts, speaker, content, source';
+        const before = [
+          ...pick(`SELECT ${cols} FROM conversation_log WHERE ts < ? ORDER BY ts DESC LIMIT 20`, [at]),
+          ...pick(`SELECT ${cols} FROM conversation_archive WHERE ts < ? ORDER BY ts DESC LIMIT 20`, [at]),
+        ]
+          .sort((a, b) => b.ts - a.ts)
+          .slice(0, 20)
+          .reverse();
+        const selfRow =
+          pick(`SELECT ${cols} FROM conversation_log WHERE ts = ? LIMIT 1`, [at])[0] ||
+          pick(`SELECT ${cols} FROM conversation_archive WHERE ts = ? LIMIT 1`, [at])[0];
+        const after = [
+          ...pick(`SELECT ${cols} FROM conversation_log WHERE ts > ? ORDER BY ts ASC LIMIT 20`, [at]),
+          ...pick(`SELECT ${cols} FROM conversation_archive WHERE ts > ? ORDER BY ts ASC LIMIT 20`, [at]),
+        ]
+          .sort((a, b) => a.ts - b.ts)
+          .slice(0, 20);
+        const rows = [...before, ...(selfRow ? [selfRow] : []), ...after]
+          .map(toMessage)
+          .filter((m) => m.text);
+        return res.json({ messages: attachTraces(rows) });
+      }
+
       const wid = askedWindow(req);
+      // 往上翻：带 before=<ts> 就只取这个窗里更早的那一段（见 listWindowMessages）
+      const beforeTs = Number(String(req.query.before || '').trim()) || 0;
       if (wid) {
-        const scoped = listWindowMessages(wid, HISTORY_LIMIT);
+        const scoped = listWindowMessages(wid, HISTORY_LIMIT, beforeTs);
         // null = 没这个窗（比如刚被删了），那就退回全部，不给一个空页
         if (scoped) return res.json({ messages: attachTraces(scoped) });
       }
@@ -127,6 +204,152 @@ export function registerEchoRelay(app, { requireBasicAuth }) {
   // 发出去的话先落本地队列，不立刻惊动他（见 chat-queue.js）。
   // 小满要的是「可以逐条发，发完再点一次让允朔读；也可以不点，
   // 等他下次醒来读」。
+  // 召回反馈：面板上点「有用/不相关/少提/已过时」，记下来，下次召回按它筛。
+  // 认的是正文前 60 字，不用传 id（见 memory-vectors.recordFeedback）。
+  app.post('/chat/api/memory-feedback', requireBasicAuth, (req, res) => {
+    try {
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const out = recordFeedback(body.text, body.action);
+      res.json(out);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
+  // 前端报错上报：她那边白屏/不刷新时，日志里能看到具体的异常。
+  // 「下轮不发给模型」：把某个工具的返回从上下文里摘掉（面板上那个开关）
+  // 删一条消息：库里、归档里、这一轮的痕迹里都清掉（12-09 小满：要删干净）
+  // ── 聊天里发图片 / 文件 ──
+  // 直接收二进制（octet-stream），文件名放 query。存在 data/uploads，靠 /chat/uploads 读。
+  app.post(
+    '/chat/api/upload',
+    requireBasicAuth,
+    express.raw({ type: 'application/octet-stream', limit: '40mb' }),
+    (req, res) => {
+      try {
+        const buf = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!buf || !buf.length) return res.status(400).json({ ok: false, error: '没收到文件' });
+        const raw = String(req.query.name || 'file');
+        const isImg = /\.(jpe?g|png|webp|gif)$/i.test(raw) || /^image\//.test(String(req.headers['x-file-type'] || ''));
+        const dir = path.join(process.cwd(), 'data', 'uploads');
+        fs.mkdirSync(dir, { recursive: true });
+        const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        // 图片一律转成 jpg 并压到长边 1280：原图动辄一两兆，压完一两百 K
+        // （12-09 小满：自动压缩 + 定时清理）
+        if (isImg) {
+          const tmp = path.join(dir, `${stamp}.src`);
+          const out = path.join(dir, `${stamp}.jpg`);
+          fs.writeFileSync(tmp, buf);
+          const ok = compressImage(tmp, out);
+          try { fs.unlinkSync(tmp); } catch {}
+          if (ok) {
+            const size = fs.statSync(out).size;
+            console.log(`chat: 上传 ${raw} → /chat/uploads/${stamp}.jpg（${Math.round(buf.length / 1024)} KB → ${Math.round(size / 1024)} KB）`);
+            // 顺手让模型看一眼，存一句画面说明（清理时用它换掉图片）
+            describeUpload(`${stamp}.jpg`).catch(() => {});
+            return res.json({ ok: true, url: `/chat/uploads/${stamp}.jpg`, bytes: size, original: buf.length });
+          }
+          fs.writeFileSync(out, buf);
+          return res.json({ ok: true, url: `/chat/uploads/${stamp}.jpg`, bytes: buf.length });
+        }
+        const ext = (raw.match(/\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
+        const name = `${stamp}${ext}`;
+        fs.writeFileSync(path.join(dir, name), buf);
+        const url = `/chat/uploads/${name}`;
+        console.log(`chat: 上传 ${raw} → ${url}（${Math.round(buf.length / 1024)} KB）`);
+        res.json({ ok: true, url, bytes: buf.length });
+      } catch (err) {
+        res.status(500).json({ ok: false, error: err.message });
+      }
+    }
+  );
+
+  app.get('/chat/uploads/:name', requireBasicAuth, (req, res) => {
+    const name = String(req.params.name || '').replace(/[^\w.-]/g, '');
+    const file = path.join(process.cwd(), 'data', 'uploads', name);
+    if (!fs.existsSync(file)) return res.status(404).end();
+    res.sendFile(file);
+  });
+
+  // ── MCP 开关（和笔记本那个一样，先记下来，接工具的时候按它过滤）──
+  //
+  // 12-10：名单改成以「真的连上的服务」为准。原来是从 .env 变量名反推的：
+  // OMBRE_BRAIN_URL 会推成 ombre_brain，而真正连上的服务名是 ombre-brain——
+  // 两边对不上，那个开关关不掉任何东西。现在 mcp-tools 缓存里存的就是真名。
+  // 一个都没连上时（刚启动、或者 MCP 全挂了）退回按 .env 列，至少看得出配了哪些。
+  app.get('/chat/api/mcp', requireBasicAuth, (req, res) => {
+    let names = mcpServers().map((s) => s.name);
+    if (!names.length) {
+      const fromEnv = new Set();
+      for (const k of Object.keys(process.env)) {
+        const m = /^([A-Z0-9]+)_MCP_URL$/.exec(k);
+        if (m && String(process.env[k] || '').trim()) fromEnv.add(m[1].toLowerCase());
+      }
+      names = [...fromEnv];
+    }
+    const out = [...new Set(names)].sort().map((n) => ({ name: n, on: !isMcpOff(n) }));
+    res.json({ ok: true, servers: out });
+  });
+
+  app.post('/chat/api/mcp-toggle', requireBasicAuth, (req, res) => {
+    try {
+      const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      res.json(setMcpOff(b.name, !b.on));
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+  app.post('/chat/api/delete-message', requireBasicAuth, (req, res) => {
+    try {
+      const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const ts = Number(b.ts);
+      if (!Number.isFinite(ts) || ts <= 0) return res.status(400).json({ ok: false, error: 'ts' });
+      let n = 0;
+      try {
+        // 先从待递队列里清：这条如果还攒着没递，光删库没用，下一轮它还会被递上去
+        let text = '';
+        try {
+          const row = db.prepare('SELECT content FROM conversation_log WHERE ts = ? LIMIT 1').get(ts);
+          text = String(row?.content ?? '');
+        } catch {}
+        if (text) {
+          try {
+            for (const p of db.prepare('SELECT id, text FROM chat_pending WHERE sent_at IS NULL').all()) {
+              const pt = String(p.text ?? '').trim();
+              if (pt && text.includes(pt)) {
+                db.prepare('DELETE FROM chat_pending WHERE id = ?').run(p.id);
+                n += 1;
+              }
+            }
+          } catch {}
+        }
+        n += db.prepare('DELETE FROM conversation_log WHERE ts = ?').run(ts).changes;
+        n += db.prepare('DELETE FROM conversation_archive WHERE ts = ?').run(ts).changes;
+        db.prepare('DELETE FROM chat_trace WHERE ts = ?').run(ts);
+      } catch (err) {
+        return res.status(500).json({ ok: false, error: err.message });
+      }
+      console.log(`chat: 删掉一条消息 ts=${ts}（${n} 行）`);
+      res.json({ ok: true, removed: n });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+  app.post('/chat/api/tool-omit', requireBasicAuth, (req, res) => {
+    try {
+      const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      res.json(setToolOmitted(b.name, Boolean(b.omitted)));
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+  app.post('/chat/api/client-error', requireBasicAuth, (req, res) => {
+    try {
+      const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      console.error('chat 前端报错:', b.msg || '', '|', b.src || '', '|', String(b.stack || '').slice(0, 800));
+    } catch {}
+    res.json({ ok: true });
+  });
   app.post('/chat/api/send', requireBasicAuth, (req, res) => {
     const text = String(req.body?.text ?? '').trim();
     if (!text) return res.status(400).json({ error: 'text required' });

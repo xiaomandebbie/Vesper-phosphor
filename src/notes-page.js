@@ -38,6 +38,7 @@ import {
   sectionCounts,
 } from './notes.js';
 import { formatDateTime } from './wall-time.js';
+import { isBookEnabled } from './notes-books.js';
 import { renderMenu, HEAD_SCRIPT, CHROME_CSS, CHROME_SCRIPT } from './page-chrome.js';
 import { renderTabs, TABS_CSS } from './tabs.js';
 
@@ -161,11 +162,31 @@ function layout(title, body) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>${escapeHtml(title)}</title>
 <script>${HEAD_SCRIPT}</script>
-<style>${STYLE}${CHROME_CSS}${TABS_CSS}</style>
+<style>${STYLE}${CHROME_CSS}${TABS_CSS}
+  /* 笔记本开关：手机那种滑动的，不做成复选框 */
+  .books-form .lib { display: flex; align-items: center; gap: 10px; position: relative; }
+  /* 这一半是链接，但不要浏览器默认的下划线（12-09：看着像一堆横线） */
+  .books-form .lib-in,
+  .books-form .lib-in:visited { flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+  .books-form .lib-in:active { opacity: 0.65; }
+  /* 一本之间一条细线，两头内缩 */
+  .books-form .lib + .lib::before { content: ''; position: absolute; top: 0; left: 4px; right: 4px;
+    height: 1px; background: #efefef; }
+  .sw { position: relative; flex: none; cursor: pointer; }
+  .sw input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .sw-track { display: block; width: 44px; height: 26px; border-radius: 999px; background: #e2e2e2;
+    transition: background .22s ease; }
+  .sw-dot { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18);
+    transition: transform .22s cubic-bezier(.34,1.3,.64,1); }
+  .sw input:checked + .sw-track { background: #6f6f6f; }
+  .sw input:checked + .sw-track .sw-dot { transform: translateX(18px); }
+</style>
 </head>
 <body><main>${renderMenu(PREFIX)}${body}</main>
 ${renderTabs(PREFIX)}
-<script>${CHROME_SCRIPT}</script></body>
+<script>${CHROME_SCRIPT}</script>
+<script>(function(){var f=document.querySelector('.books-form');if(f)f.addEventListener('change',function(){if(f.submit)f.submit();});})();</script></body>
 </html>`;
 }
 
@@ -178,13 +199,20 @@ function renderList() {
         ? '还是空的'
         : `${n.count} 条 · ${whoName(n.lastBy)} ${when(n.lastAt)} 改过` +
           (today ? ' · 今天写了日记' : '');
+      const on = isBookEnabled(n.slug);
+      // 书名可点进去，右边是这本的开关（12-09 小满：开关放笔记本页，不是发现页）
       return (
-        `<a class="lib${n.empty ? ' off' : ''}" href="${PREFIX}/${n.slug}">` +
-        `<div class="lib-in">` +
+        `<div class="lib${n.empty ? ' off' : ''}">` +
+        `<a class="lib-in" href="${PREFIX}/${n.slug}">` +
         `<span class="lib-name">${escapeHtml(n.title)}${badge(n.unread)}</span>` +
         `<span class="lib-what">${escapeHtml(n.what)}</span>` +
         `<span class="lib-meta">${escapeHtml(meta)}</span>` +
-        `</div><span class="lib-go" aria-hidden="true">\u203a</span></a>`
+        `</a>` +
+        `<label class="sw" title="${on ? '开着' : '关着'}">` +
+        `<input type="checkbox" name="book" value="${n.slug}"${on ? ' checked' : ''}>` +
+        `<span class="sw-track"><span class="sw-dot"></span></span>` +
+        `</label>` +
+        `</div>`
       );
     })
     .join('');
@@ -192,7 +220,7 @@ function renderList() {
     `<p class="intro">四本固定，不新建。每本分三块：日记、攻略、疑惑。` +
     `${escapeHtml(AI_NAME)}开工前读对应那一本、收工只改变了的那几条；你也能在这里添、改、删。` +
     `往期日记已经封了，只能读。</p>`;
-  return intro + cards;
+  return intro + `<form class="books-form" method="post" action="/notes-books">${cards}</form>`;
 }
 
 // 一本里的条目，按板块分段，两层都能点开。

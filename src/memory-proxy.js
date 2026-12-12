@@ -124,7 +124,7 @@ function rewriteCookie(cookie) {
 }
 
 function errorPage(message) {
-  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  return `<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>记忆库 · 晨暮星</title><style>${CHROME_CSS}
   body { margin: 0; min-height: 100vh; font-family: -apple-system, "PingFang SC", sans-serif; color: #252525;
     background: linear-gradient(180deg, #eaeaea 0%, #f2f2f2 55%, #f9f9f9 100%); }

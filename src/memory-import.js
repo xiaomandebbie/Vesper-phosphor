@@ -482,13 +482,71 @@ function page() {
     '<button id="go" disabled>导入</button>\n' +
     '<p class="st" id="st" role="status"></p>\n' +
     '</div>\n' +
+    '<p style="margin:22px 0 6px;font-size:12px;color:#8a8a8a;">只搬聊天原话（Aru 备份里的对话）</p>\n' +
+    '<div class="card">\n' +
+    '<input type="file" id="db" accept=".sqlite,.db" />\n' +
+    '<p class="hint">把 .polarisarchive 解压，里面有个 <code>database.sqlite</code>，选它就搬聊天。\n' +
+    '只搬「允朔」那个协作者的对话（别人的不算他的）；已经有的按时段跳过，不会双份。\n' +
+    '每个 Aru 会话会变成一个聊天窗，出现在 /chat 列表里。</p>\n' +
+    '<button id="godb" disabled>导入聊天</button>\n' +
+    '<p class="st" id="stdb" role="status"></p>\n' +
+    '</div>\n' +
+    '<script>\n' +
+    '(function(){\n' +
+    '  var inp = document.getElementById("db"), btn = document.getElementById("godb"), st = document.getElementById("stdb");\n' +
+    '  if (!inp) return;\n' +
+    '  inp.addEventListener("change", function(){ btn.disabled = !inp.files.length; });\n' +
+    '  btn.addEventListener("click", function(){\n' +
+    '    var f = inp.files[0]; if (!f) return;\n' +
+    '    btn.disabled = true; st.textContent = "上传中…（" + (f.size/1048576).toFixed(1) + " MB）";\n' +
+    '    fetch("/memories/manage/import/chats", { method: "POST", credentials: "same-origin",\n' +
+    '      headers: { "content-type": "application/octet-stream" }, body: f })\n' +
+    '      .then(function(r){ return r.json(); })\n' +
+    '      .then(function(d){\n' +
+    '        if (!d.ok) { st.textContent = "没导成：" + (d.error || "未知错误"); btn.disabled = false; return; }\n' +
+    '        st.textContent = "导完了：新窗 " + d.windows + " 个，新消息 " + d.added + " 条，跳过重复 " + d.duplicated + " 条。";\n' +
+    '      })\n' +
+    '      .catch(function(e){ st.textContent = "没导成：" + e.message; btn.disabled = false; });\n' +
+    '  });\n' +
+    '})();\n' +
+    '<\/script>\n' +
     '<a class="back" href="/memories/manage">‹ 回记忆</a>\n' +
     '</main>\n' +
     '<script>' + SCRIPT + '<\/script>\n' +
     '</body></html>';
 }
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { importAruChats } from './import-chats.js';
+
 export function registerImportRoutes(app, { requireBasicAuth }) {
+  // 导入 Aru 备份里的聊天：她自己在页面上传 database.sqlite 就行（12-09）。
+  // 用 octet-stream 直接收文件，不走 multipart——省一个依赖。
+  app.post(
+    '/memories/manage/import/chats',
+    requireBasicAuth,
+    express.raw({ type: 'application/octet-stream', limit: '600mb' }),
+    (req, res) => {
+      const tmp = path.join(os.tmpdir(), `aru-${Date.now()}.sqlite`);
+      try {
+        const buf = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!buf || buf.length < 1024) return res.status(400).json({ ok: false, error: '没收到文件' });
+        fs.writeFileSync(tmp, buf);
+        const out = importAruChats(tmp, { dry: req.query.dry === '1' });
+        console.log(`import: 聊天导入 ${JSON.stringify(out)}`);
+        res.json(out);
+      } catch (err) {
+        console.error('import: 聊天导入失败', err.message);
+        res.status(500).json({ ok: false, error: err.message });
+      } finally {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {}
+      }
+    }
+  );
   app.get('/memories/manage/import', requireBasicAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.send(page());

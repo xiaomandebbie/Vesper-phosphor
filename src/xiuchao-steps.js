@@ -34,9 +34,24 @@
 import { askJson } from './decide.js';
 import { callTool } from './mcp-manager.js';
 import { addActivityMoment } from './moments-store.js';
-import { XIUCHAO_MAX_STEPS, XIUCHAO_TOOLS, xiuchaoCallOf } from './xiuchao.js';
+import {
+  XIUCHAO_MAX_STEPS,
+  XIUCHAO_WAKE_MAX_STEPS,
+  XIUCHAO_TOOLS,
+  isXiuchaoWake,
+  xiuchaoCallOf,
+} from './xiuchao.js';
+import { searchEntries, formatSearch } from './notes.js';
 
 const AI_NAME = process.env.AI_DISPLAY_NAME || 'TA';
+
+// 被锈潮叫醒那一轮：步数不限时的保险丝。
+// 0 步上限是她要的（「次数不受限制」），但一轮连着走几个小时会把整个唤醒循环
+// 卡在那儿，别的事全排在后面。超过这个时长就收工，日志里会写一笔。
+const WAKE_MAX_MINUTES = (() => {
+  const n = Number(process.env.XIUCHAO_WAKE_MAX_MINUTES);
+  return Number.isInteger(n) && n > 0 ? n : 30;
+})();
 
 // 那边返回的内容最多带多少字给模型看。房间描述、集市列表、世界频道都可能很长
 const RESULT_MAX_CHARS = 2500;
@@ -107,7 +122,7 @@ function card(tool, args, result) {
 
 // 把那边刚返回的内容追进对话，问他下一步做什么。
 // 前面的 system + user + 上一步的回答原样不动，前缀缓存照样命中
-async function nextStep(messages, { tool, resultText, blocked, isError, remaining }) {
+async function nextStep(messages, { tool, resultText, blocked, isError, remaining, unlimited }) {
   let body;
   if (blocked) {
     // 被拦下来：那句话本身就是要给他看的，不用再包一层解释
@@ -118,11 +133,17 @@ async function nextStep(messages, { tool, resultText, blocked, isError, remainin
     body = `锈潮返回了（你刚才用的：${tool}）：\n${clip(resultText, RESULT_MAX_CHARS)}`;
   }
 
+  const budgetLine = unlimited
+    ? '这一轮在锈潮没有步数上限，想走多少步就走多少步。'
+    : `这次你还能在锈潮再走 ${remaining} 步。`;
+
   const prompt = `${body}
 
-这次你还能在锈潮再走 ${remaining} 步。七把工具：join、panel、xingluocun、home、jingli、jichat、kaiguan。
+${budgetLine}七把工具：join、panel、xingluocun、home、jingli、jichat、kaiguan。
 打起来的话每一步都要带方位。精力不够就回家小憩或者吃点东西，别硬撑。
 走到哪算哪——不想再动了就给 null，那边不会因为你走开而消失。
+忘了怎么弄就先搜自己的笔记：{"xiuchao_tool":"note_search","xiuchao_args":{"q":"关键词"}}。
+搜《锈潮纪事》里写过的那几条——搜到就照着做，搜不到再自己试，试出来的结果收工写回去。
 只返回一个 JSON 对象，不要任何其他文字：{"xiuchao_tool": "工具名" 或 null, "xiuchao_args": {...}}`;
 
   const next = [...messages, { role: 'user', content: prompt }];
@@ -133,13 +154,22 @@ async function nextStep(messages, { tool, resultText, blocked, isError, remainin
 }
 
 // 醒来选的是锈潮时，把那边返回的东西交还给他，让他自己往下走。
-export async function continueXiuchao(decision, firstResult, messages) {
+export async function continueXiuchao(decision, firstResult, messages, selfNote, results) {
   const call = xiuchaoCallOf(decision);
   if (!call) return;
 
   // 醒来选的那第一步也在这里记卡片（activity.js 对 xiuchao 不记）
   card(call.tool, call.args, firstResult);
-  if (!XIUCHAO_MAX_STEPS || !messages) return;
+
+  // 被锈潮叫醒的那一轮：她 2026-12-11 定的「行动和次数不受限制」。
+  // XIUCHAO_WAKE_MAX_STEPS = 0 就是一直走；填正数才是上限。
+  const wake = isXiuchaoWake(selfNote);
+  const cap = wake ? XIUCHAO_WAKE_MAX_STEPS : XIUCHAO_MAX_STEPS;
+  if (!messages) return;
+  if (!wake && !cap) return;
+
+  const unlimited = wake && cap === 0;
+  const deadline = unlimited ? Date.now() + WAKE_MAX_MINUTES * 60000 : 0;
 
   const key = (tool, args) => `${tool}|${JSON.stringify(args ?? {})}`;
   const steps = [{
@@ -151,7 +181,12 @@ export async function continueXiuchao(decision, firstResult, messages) {
   }];
   let convo = messages;
 
-  while (convo && steps.length - 1 < XIUCHAO_MAX_STEPS) {
+  while (convo && (unlimited || steps.length - 1 < cap)) {
+    if (unlimited && Date.now() > deadline) {
+      console.log(`锈潮：被叫醒这一轮走了 ${Math.round(WAKE_MAX_MINUTES)} 分钟，先收工`);
+      break;
+    }
+
     const last = steps[steps.length - 1];
     // 真出错就停；被我们拦下来不算出错，还要问他一次
     if (last.error) break;
@@ -163,7 +198,8 @@ export async function continueXiuchao(decision, firstResult, messages) {
         resultText: last.text,
         blocked: last.blocked,
         isError: last.error,
-        remaining: XIUCHAO_MAX_STEPS - (steps.length - 1),
+        remaining: cap - (steps.length - 1),
+        unlimited,
       });
     } catch (err) {
       console.error('xiuchao: 问下一步失败，这次就走到这里', err.message);
@@ -175,6 +211,17 @@ export async function continueXiuchao(decision, firstResult, messages) {
     if (!tool) {
       console.log('xiuchao: 他说不走了，这次就到这里');
       break;
+    }
+    // 中途搜笔记（12-08）：遇到不会的就查一眼，查到接着做，不用退出这一轮。
+    // 算一步，免得同一个关键词反复搜。
+    if (tool === 'note_search') {
+      const q = String(next.args?.q ?? next.args?.query ?? next.args?.关键词 ?? '').trim();
+      const hits = searchEntries('xiuchao', q, 5);
+      const text = formatSearch('xiuchao', q, hits);
+      steps.push({ tool, args: next.args, text, blocked: false, error: false });
+      convo = [...convo, { role: 'user', content: text }];
+      console.log(`xiuchao: 搜了《锈潮纪事》（${q}），${hits.length} 条`);
+      continue;
     }
     if (!XIUCHAO_TOOLS.has(tool)) {
       console.log(`xiuchao: 那边没这把工具（${tool}），停下`);
@@ -197,6 +244,16 @@ export async function continueXiuchao(decision, firstResult, messages) {
 
     const blocked = isBlockedByUs(result);
     const error = isRealError(result);
+    // 这一步也进这一轮的总账：收工写《锈潮纪事》时 trace 才看得见它。
+    // 第一步 runActions 已经推过了，这里补的是续步自己走出来的。
+    if (Array.isArray(results)) {
+      results.push({
+        action: 'mcp_call',
+        action_detail: JSON.stringify({ server: 'xiuchao', tool, args: next.args }),
+        result,
+        ...(error ? { error: '调用失败' } : {}),
+      });
+    }
     steps.push({ tool, args: next.args, text: toolText(result), blocked, error });
     console.log(
       `xiuchao: 第 ${steps.length} 步：${tool}${

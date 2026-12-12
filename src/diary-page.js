@@ -5,6 +5,7 @@
 // 顶上那张卡片是 heartbeat 的运行状态（Gateway 运行了多久、Auto Wakeup 上次心跳），从 heartbeat 管理页读过来。
 // vesper.js 里挂载：registerDiaryRoutes(app, { requireBasicAuth })，要挂在动态页路由之前。
 import fs from 'fs';
+import db from './state.js';
 import path from 'path';
 import { pad, wallParts, parseDate, parseMonth, daysInMonth, firstWeekday } from './wall-time.js';
 import { renderMenu, HEAD_SCRIPT, CHROME_CSS, CHROME_SCRIPT, diaryDir } from './page-chrome.js';
@@ -41,40 +42,48 @@ const dayUrl = (key) => `/diary?day=${key}`;
 const monthUrl = (y, m) => `/diary?month=${y}-${pad(m)}&open=1`;
 
 // 有日记的日子，新的在前。目录还不存在就当没有
-function listDays(dir) {
+// 记忆库里的日记（memory_journal）。12-09 起一天一篇写在这儿，
+// 页面优先读它；库里还没有的旧日子再回退到 heartbeat 的 .md 文件。
+function dbDays() {
   try {
-    return fs
-      .readdirSync(dir)
-      .filter((name) => FILE_RE.test(name))
-      .map((name) => name.slice(0, 10))
-      .sort()
-      .reverse();
-  } catch (err) {
-    if (err.code === 'ENOENT') return [];
-    throw err;
+    return db
+      .prepare('SELECT DISTINCT day FROM memory_journal ORDER BY day DESC')
+      .all()
+      .map((r) => String(r.day));
+  } catch {
+    return [];
   }
+}
+
+function dbEntry(key) {
+  try {
+    const row = db
+      .prepare('SELECT day, content FROM memory_journal WHERE day = ? ORDER BY created_at DESC LIMIT 1')
+      .get(key);
+    if (!row) return null;
+    const body = String(row.content ?? '').trim();
+    if (!body) return null;
+    return { when: `## ${key} 00:00`, body };
+  } catch {
+    return null;
+  }
+}
+
+function listDays(dir) {
+  // 12-10 小满：日记不链 heartbeat 了，只看记忆库里我们自己写的那些。
+  // （旧的 .md 还在磁盘上，但不再读、也不再混进列表）
+  void dir;
+  return dbDays().sort().reverse();
 }
 
 // 一天的日记拆成一篇篇：「## 日期 时间」是每篇的开头，前面没有标题的部分也算一篇
 function readEntries(dir, key) {
-  let buf;
-  try {
-    const file = path.join(dir, `${key}.md`);
-    if (!fs.statSync(file).isFile()) return { entries: [], truncated: false };
-    buf = fs.readFileSync(file);
-  } catch {
-    return { entries: [], truncated: false };
-  }
-  const truncated = buf.length > MAX_FILE_BYTES;
-  const text = buf.subarray(0, MAX_FILE_BYTES).toString('utf-8');
-  const parts = text.split(new RegExp(ENTRY_HEAD_RE.source, 'gm'));
-  const entries = [];
-  if (parts[0].trim()) entries.push({ when: '', body: parts[0].trim() });
-  for (let i = 1; i < parts.length; i += 2) {
-    const body = String(parts[i + 1] ?? '').trim();
-    if (body) entries.push({ when: parts[i].trim(), body });
-  }
-  return { entries, truncated };
+  // 记忆库里先看：一天一篇就存在那儿
+  const fromDb = dbEntry(key);
+  if (fromDb) return { entries: [fromDb], truncated: false };
+  // 12-10：不再回退到 heartbeat 的 .md。库里没有就是没有。
+  void dir;
+  return { entries: [], truncated: false };
 }
 
 // 标题里有时间就只显示时间（"2026-10-01 07:34" → "07:34"）
@@ -151,6 +160,21 @@ function renderHeartbeatStatus(s) {
 
 // ---------- 页面 ----------
 
+// 日期那一块：大号日 + 年月 + 星期 + 篇数（照 Aru 的样子，12-10 小满）
+function renderDayHead(selected, count) {
+  const names = ['日', '一', '二', '三', '四', '五', '六'];
+  const wd = new Date(selected.y, selected.m - 1, selected.d).getDay();
+  return `<section class="dh">
+    <div class="dh-left">
+      <span class="dh-d">${selected.d}</span><span class="dh-unit">日</span>
+    </div>
+    <div class="dh-mid">
+      <p class="dh-ym">${selected.y}年${selected.m}月</p>
+      <p class="dh-wd">星期${names[wd]}</p>
+    </div>
+    <div class="dh-right"><span class="dh-n">${count}</span> 篇</div>
+  </section>`;
+}
 function renderCalendar({ y, m, today, selected, marked, open }) {
   const prev = shiftMonth(y, m, -1);
   const next = shiftMonth(y, m, 1);
@@ -248,6 +272,30 @@ const STYLE = `
   .day.selected .dot { background: #ffffff; }
   .list-title { font-size: 15px; color: var(--accent); margin: 22px 4px 10px; letter-spacing: 0.1em; }
   /* 一篇日记：平时只有时间这一行，点开是全文，正文用宋体，像写在本子上 */
+  /* 日记页：照 Aru 那块日期头的排法（12-10 小满） */
+  .dh { display: flex; align-items: center; gap: 14px; padding: 6px 2px 2px; }
+  .dh-left { display: flex; align-items: baseline; }
+  .dh-d { font-family: Georgia, "Times New Roman", serif; font-size: 52px; line-height: 1;
+    letter-spacing: -0.02em; color: #2b2b2b; }
+  .dh-unit { margin-left: 2px; font-size: 15px; color: #5e5e5e; }
+  .dh-mid { flex: 1; }
+  .dh-ym { margin: 0; font-size: 15px; color: #3a3a3a; letter-spacing: 0.04em; }
+  .dh-wd { margin: 3px 0 0; font-size: 12px; color: #8a8a8a; }
+  .dh-right { font-size: 12px; color: #8a8a8a; white-space: nowrap; }
+  .dh-n { font-family: Georgia, serif; font-size: 15px; color: #3a3a3a; }
+
+  .dh-bar { display: flex; align-items: center; gap: 18px; margin: 12px 0 4px; }
+  .dh-tool { border: none; background: none; padding: 8px 2px; font-size: 12.5px;
+    color: #8a8a8a; text-decoration: none; letter-spacing: 0.04em; }
+  .dh-tool:active { color: #4a4a4a; }
+
+  .cal-wrap { margin: 8px 0 4px; border-radius: 14px; background: #fff;
+    border: 1px solid var(--line, #e6e6e6); overflow: hidden; }
+  .cal-sum { padding: 13px 14px; font-size: 13px; color: #6f6f6f; cursor: pointer; list-style: none; }
+  .cal-sum::-webkit-details-marker { display: none; }
+  .cal-wrap[open] .cal-sum { border-bottom: 1px solid var(--line, #eee); }
+
+  .day-list { margin-top: 14px; }
   .entry { background: var(--card); border-radius: 14px; margin-bottom: 10px;
     box-shadow: 0 1px 3px rgba(39, 39, 39, 0.08); border-left: 3px solid #c2c2c2; }
   .entry-head { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -278,7 +326,7 @@ function layout(title, body) {
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>${escapeHtml(title)}</title>
 <script>${HEAD_SCRIPT}</script>
 <style>${STYLE}${CHROME_CSS}</style>
@@ -290,9 +338,9 @@ function layout(title, body) {
 const hero = () => renderPageTitle('Diary', '日记');
 
 export function registerDiaryRoutes(app, { requireBasicAuth }) {
+  // 12-10：日记只读记忆库，不再依赖 heartbeat 的目录；没配也照样挂这个页面
   const configured = diaryDir();
-  if (!configured) return false;
-  const dir = path.resolve(configured);
+  const dir = configured ? path.resolve(configured) : '';
 
   app.get('/diary', requireBasicAuth, async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -309,13 +357,18 @@ export function registerDiaryRoutes(app, { requireBasicAuth }) {
 
       const list = entries.length
         ? entries.map(renderEntry).join('')
-        : `<p class="empty">${days.length ? '这一天没有日记。' : '还没有日记。heartbeat 醒来写了日记之后会出现在这里。'}</p>`;
+        : `<p class="empty">${days.length ? '这一天没有日记。' : '还没有日记。每天 04:00 会写一篇。'}</p>`;
 
-      const body = `${hero()}
-        ${renderHeartbeatStatus(await statusPromise)}
-        ${renderCalendar({ y: month.y, m: month.m, today, selected, marked: new Set(days), open: req.query.open === '1' })}
-        <section aria-labelledby="day-title">
-          <h2 id="day-title" class="list-title">${pad(selected.m)}月${pad(selected.d)}日的日记</h2>
+      const body = `${renderDayHead(selected, entries.length)}
+        <p class="dh-bar">
+          <button type="button" class="dh-tool" data-dh-find>查找与替换</button>
+          <a class="dh-tool" href="/memories/manage/journal">管理这一天</a>
+        </p>
+        <details class="cal-wrap"${req.query.open === '1' ? ' open' : ''}>
+          <summary class="cal-sum">展开日历</summary>
+          ${renderCalendar({ y: month.y, m: month.m, today, selected, marked: new Set(days), open: true })}
+        </details>
+        <section aria-labelledby="day-title" class="day-list">
           ${list}
           ${truncated ? '<p class="hint">这一天写得太多了，后面没显示全。</p>' : ''}
           ${days.length ? renderDayNav(days, key) : ''}

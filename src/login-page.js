@@ -61,7 +61,7 @@ export function renderLoginPage() {
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>晨暮星</title>
 <script>${FACE_SCRIPT}</script>
 <style>${STYLE}${FACE_CSS}</style>

@@ -154,22 +154,26 @@ export function windowRange(id) {
 // 返回前端认的形状（见 chat-page.js 的 paint / msgTs）：
 //   { id, from: 'human'|'ai', text, ts, kind: 'reply' }
 // id 只用于前端去重，所以用 ts 加下标拼一个稳定的。
-export function listWindowMessages(id, limit = 200) {
+export function listWindowMessages(id, limit = 200, beforeTs = 0) {
   const r = windowRange(id);
   if (!r) return null;
   const to = Number.isFinite(r.to) ? r.to : Number.MAX_SAFE_INTEGER;
   const n = Math.min(Math.max(1, Number(limit) || 200), 500);
+  // 12-09：往上翻的时候只取 before 之前的那一段（这个窗的起点仍然是 r.from）
+  const upper = Number(beforeTs) > 0 ? Math.min(to, Number(beforeTs)) : to;
 
   let rows;
   try {
     rows = stmt(
       `SELECT ts, speaker, content FROM (
-         SELECT ts, speaker, content FROM conversation_log      WHERE ts >= ? AND ts < ?
+         SELECT ts, speaker, content FROM conversation_log
+          WHERE ts >= ? AND ts < ? AND (source IS NULL OR source = 'aru')
          UNION ALL
-         SELECT ts, speaker, content FROM conversation_archive  WHERE ts >= ? AND ts < ?
+         SELECT ts, speaker, content FROM conversation_archive
+          WHERE ts >= ? AND ts < ? AND (source IS NULL OR source = 'aru')
        )
        ORDER BY ts DESC LIMIT ?`
-    ).all(r.from, to, r.from, to, n);
+    ).all(r.from, upper, r.from, upper, n);
   } catch (err) {
     console.error('chat: 读不到这个窗的聊天', err.message);
     return [];

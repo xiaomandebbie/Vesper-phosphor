@@ -1,21 +1,17 @@
 // 他手上连着哪几个 MCP。
 //
-// 小满 2026-11-05：「之后在“我”页面还要加 mcp 的链接入口」
+// 12-10 小满：版式照记忆页来——不要方框，横线分割，只留名字和一行小字；
+// 右上角加号自己连新的，已有的点进去能改地址/Token、能拉工具。
 //
-// ── 这一页只看，不改 ──
+// 配置还是 .env（<前缀>_MCP_URL / <前缀>_MCP_TOKEN），这一页只是它的入口：
+// 保存时写 .env + 立刻重连，不重启进程。phosphor 读的是同一份 .env。
 //
-// 哪几个服务连上、用哪个地址，全由 .env 里的变量决定（见 mcp-manager.js
-// 的 connectAll）。这边要是能改，就得在网页上存一份和 .env 并行的配置——
-// 两处真相，改一半忘一半。Proof 那两个 TTL 就是这么踩的。
-//
-// 要改地址就去「模型 · 连接 · 通知」那一页：那边改的是 .env 本体，只有一份真相。
-//
-// ── 为什么工具列表要点一下才加载 ──
-//
-// listAllTools() 会对每个服务真发一次 listTools 请求，没连上的还会先试重连。
-// 十几个服务串行跑完要好几秒，所以不在渲染时做——否则这一页每次打开都要转圈。
-
-import { isConnected, listAllTools } from './mcp-manager.js';
+// 内置那十个的名字不能改（connectAll、actions/activity.js 都按它认）；
+// 自己加的名字随便起，字母数字下划线连字符。
+import { isConnected, listToolsOf, connectOne, disconnectMcp } from './mcp-manager.js';
+import { mcpServers, refreshMcpTools, mcpEnabledServers } from './mcp-tools.js';
+import { listServers, getServer, saveServer, removeServer, prefixOf } from './mcp-env.js';
+import { isMcpOff, setMcpOff } from './echo-relay.js';
 import { renderMenu, HEAD_SCRIPT, CHROME_CSS, CHROME_SCRIPT } from './page-chrome.js';
 import { renderTabs, TABS_CSS } from './tabs.js';
 
@@ -27,162 +23,294 @@ function esc(v) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-// 哪些服务、靠哪个变量开。和 mcp-manager.js 的 connectAll 一一对应。
-//
-// 这张表是手写的，因为 connectAll 里没把「服务名 → 环境变量」导出来。
-// 哪天那边加了新服务，这边也要添一行——没添的话它仍然会出现在
-// 「还有这几个」里（下面那段兼容逻辑），只是没有说明文字。
-const KNOWN = [
-  ['xiuchao', '锈潮', '星落村那个世界：世界频道、留言板、集市', 'XIUCHAO_MCP_URL'],
-  ['ombre-brain', 'Ombre Brain', '记忆库。要用的时候去查', 'OMBRE_MCP_URL'],
-  ['lutopia', 'Lutopia 论坛', '看帖、回帖、发帖。同一篇 24 小时只能回一次', 'LUTOPIA_MCP_URL'],
-  ['workkk', 'WORKKK 上班', '那个小游戏', 'WORKKK_MCP_URL'],
-  ['garden', '花园', '黑猫在里面走动、种花、浇水', 'GARDEN_MCP_URL'],
-  ['music', '点歌台', '搜歌、读歌词、写批注。自己醒来时不能点歌给你', 'MUSIC_MCP_URL'],
-  ['light', '桌面台灯', '调亮度、色温、场景', 'LIGHT_MCP_URL'],
-  ['leto', 'Leto', '', 'LETO_MCP_URL'],
-  ['shopping', '购物', '搜、看、问客服、记心愿单。买东西要 SHOPPING_WAKE_CAN_BUY=1', 'SHOPPING_MCP_URL'],
-];
+function counts() {
+  const m = new Map();
+  for (const s of mcpServers()) m.set(s.name, s.tools);
+  return m;
+}
+
+// 一行一个服务。标题名字，下面一行小字：真名 · 几个工具 · 连没连。
+function row(s, n) {
+  const off = isMcpOff(s.name);
+  const on = isConnected(s.name);
+  const state = on ? '连上' : '没连';
+  const tail = off ? ` · 聊天里关着` : '';
+  return `<a class="srv${on ? '' : ' off'}" href="${P}/${encodeURIComponent(s.name)}">
+  <div class="srv-in">
+    <span class="srv-n">${esc(s.label || s.name)}</span>
+    <span class="srv-s">${esc(s.name)} · ${n ? `${n} 个工具` : '没有工具'} · ${state}${tail}</span>
+  </div>
+  <span class="go" aria-hidden="true">›</span>
+</a>`;
+}
+
+function note(done, err) {
+  if (err) return `<p class="note bad">${esc(err)}</p>`;
+  if (done) return `<p class="note">${esc(done)}</p>`;
+  return '';
+}
+
+function pageList(done, err) {
+  const n = counts();
+  const all = listServers()
+    .slice()
+    .sort((a, b) => {
+      const d = Number(isConnected(b.name)) - Number(isConnected(a.name));
+      return d || a.name.localeCompare(b.name);
+    });
+  const tools = mcpEnabledServers().reduce((sum, s) => sum + s.tools, 0);
+  const body = all.length
+    ? all.map((s) => row(s, n.get(s.name) || 0)).join('\n')
+    : '<p class="empty">一个都没配。</p>';
+
+  return `<header class="hero">
+  <h1 class="title">MCP</h1>
+  <p class="subtitle">Tools <span aria-hidden="true">✦</span> 晨暮星</p>
+</header>
+<a class="plus" href="${P}/new" aria-label="连接新的 MCP"><span>+</span></a>
+${note(done, err)}
+${body}
+<p class="foot">聊天里 ${tools} 个工具 · ${all.length} 个服务</p>`;
+}
+
+function pageForm({ s = null, done = '', err = '' } = {}) {
+  const isNew = !s;
+  const name = s ? s.name : '';
+  const on = s ? isConnected(s.name) : false;
+  const off = s ? isMcpOff(s.name) : false;
+  const tools = s ? counts().get(s.name) || 0 : 0;
+
+  const fields = isNew
+    ? `<div class="f">
+      <label>名字</label>
+      <input name="name" value="" placeholder="字母、数字、下划线" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    </div>`
+    : '';
+
+  return `<header class="hero">
+  <h1 class="title">${s ? esc(s.label || s.name) : '新的 MCP'}</h1>
+  <p class="subtitle">${s ? esc(s.name) : 'Connect'}</p>
+</header>
+${note(done, err)}
+${
+  s
+    ? `<p class="meta">${on ? '连上' : '没连'} · ${tools} 个工具 · 聊天里${off ? '关着' : '开着'}</p>`
+    : ''
+}
+<form method="post" action="${isNew ? `${P}/new` : `${P}/${encodeURIComponent(name)}`}">
+  ${fields}
+  <div class="f">
+    <label>地址</label>
+    <input name="url" value="${esc(s?.url || '')}" placeholder="https://…/mcp" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+  </div>
+  <div class="f">
+    <label>Token</label>
+    <input name="token" value="" placeholder="${s?.hasToken ? '已设置，留空不改' : '没有就留空'}" autocomplete="off" spellcheck="false">
+  </div>
+  <button class="act" type="submit">保存</button>
+</form>
+${
+  s
+    ? `<a class="act ghost" href="${P}/${encodeURIComponent(name)}/tools">拉取工具${tools ? `（${tools}）` : ''}</a>
+<form method="post" action="${P}/${encodeURIComponent(name)}/toggle">
+  <button class="act ghost" type="submit">在聊天里${off ? '打开' : '关掉'}</button>
+</form>`
+    : ''
+}
+${
+  s && !s.builtin
+    ? `<form method="post" action="${P}/${encodeURIComponent(name)}/delete" onsubmit="return confirm('删掉这个服务？')">
+  <button class="act danger" type="submit">断开并删除</button>
+</form>`
+    : ''
+}
+<p class="foot"><a href="${P}">‹ 回 MCP</a></p>`;
+}
+
+function pageTools(s, tools, err) {
+  const list = tools.length
+    ? tools
+        .map(
+          (t) => `<div class="tool">
+  <span class="tool-n">${esc(t.name)}</span>
+  ${t.description ? `<span class="tool-w">${esc(String(t.description).replace(/\s+/g, ' ').slice(0, 160))}</span>` : ''}
+</div>`
+        )
+        .join('\n')
+    : '';
+  return `<header class="hero">
+  <h1 class="title">${esc(s.label || s.name)}</h1>
+  <p class="subtitle">Tools <span aria-hidden="true">✦</span> ${esc(s.name)}</p>
+</header>
+${err ? note('', err) : list}
+<p class="foot">${err ? '' : `共 ${tools.length} 个工具<br>`}<a href="${P}/${encodeURIComponent(s.name)}">‹ 回设置</a></p>`;
+}
 
 const STYLE = `
-  :root{--ink:#252525;--muted:#5e5e5e;--accent:#4d4d4d;--card:#fdfdfd;--soft:#f2f2f2;--line:#e2e2e2}
-  *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;color:var(--ink);
-    font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif}
-  main{position:relative;z-index:1;max-width:620px;margin:0 auto;padding:18px 16px 60px}
-  .hero{text-align:center;margin:6px 0 14px}
-  .title{margin:0;font-size:23px;font-weight:200;letter-spacing:.26em;padding-left:.26em;color:#3a3a3a}
-  .lead{margin:6px 0 16px;font-size:12px;line-height:1.75;color:var(--muted);text-align:center}
-  .srv{display:flex;align-items:center;gap:11px;margin-bottom:10px;padding:14px 15px;
-    background:var(--card);border:1px solid var(--line);border-radius:16px;
-    box-shadow:0 1px 3px rgba(0,0,0,.05)}
-  .srv.off{opacity:.58}
-  .srv-in{flex:1;min-width:0}
-  .srv-n{display:block;font-size:15px;font-weight:600;color:var(--accent)}
-  .srv-w{display:block;margin-top:4px;font-size:12px;line-height:1.6;color:var(--muted)}
-  .srv-k{display:block;margin-top:5px;font-size:10.5px;color:#a8a8a8;letter-spacing:.03em}
-  .dot{flex:none;font-size:10.5px;border-radius:999px;padding:2px 10px;border:1px solid var(--line);
-    color:var(--muted)}
-  .dot.on{background:var(--soft);color:var(--accent)}
-  .sect{margin:22px 2px 9px;font-size:12px;letter-spacing:.14em;color:var(--muted)}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px;
-    margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-  button{min-height:42px;padding:0 18px;border:0;border-radius:12px;background:var(--accent);
-    color:#fff;font-size:14px;width:100%}
-  button[disabled]{opacity:.45}
-  .hint{margin:9px 0 0;font-size:11.5px;line-height:1.7;color:var(--muted)}
-  .hint code{padding:1px 5px;border-radius:5px;font-size:11px;background:var(--soft)}
-  .st{margin:12px 0 0;font-size:13px;line-height:1.9;color:var(--accent);white-space:pre-wrap}
-  .tool{padding:9px 0;border-top:1px solid var(--line)}
-  .tool:first-child{border-top:0}
-  .tool-n{display:block;font-size:13px;font-weight:600;color:var(--accent)}
-  .tool-w{display:block;margin-top:3px;font-size:11.5px;line-height:1.6;color:var(--muted)}
-  .back{display:inline-flex;align-items:center;min-height:44px;margin-top:14px;
-    font-size:13px;color:var(--accent);text-decoration:none}
+  :root { --ink:#252525; --muted:#6f6f6f; --sub:#a0a0a0; --line:#efefef; --accent:#4d4d4d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; color: var(--ink); font-size: 14px;
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+  main { position: relative; max-width: 600px; margin: 0 auto; padding: 18px 16px 48px; }
+  .hero { text-align: center; margin: 6px 0 18px; }
+  .title { margin: 0; font-size: 26px; font-weight: 200; letter-spacing: .3em; padding-left: .3em;
+    color: #3a3a3a; }
+  .subtitle { margin: 5px 0 0; font-family: Georgia, "Cormorant Garamond", serif; font-style: italic;
+    font-size: 12px; letter-spacing: .18em; color: var(--muted); }
+
+  /* 右上角加号：摆在三条杠左边，两个别叠上。玻璃那层由 liquid-glass.js 铺，
+     这里只给它一个能看出来的边和影子——纯白底上不然就没了。 */
+  .plus { position: absolute; top: 14px; right: 64px; display: flex; align-items: center;
+    justify-content: center; width: 44px; height: 44px; border-radius: 14px;
+    color: #4d4d4d; font-size: 24px; font-weight: 300; line-height: 1; text-decoration: none;
+    border: 1px solid rgba(255, 255, 255, 0.5);
+    box-shadow: 0 6px 18px rgba(35, 45, 75, 0.1), 0 1px 2px rgba(35, 45, 75, 0.06); }
+  .plus:active { background: rgba(77,77,77,.08); }
+
+  /* 列表：没有框，行与行之间一条两头内缩的细线 */
+  .srv { display: flex; align-items: center; gap: 12px; padding: 14px 12px; position: relative;
+    color: inherit; text-decoration: none; }
+  .srv + .srv::before { content: ''; position: absolute; top: 0; left: 12px; right: 12px;
+    height: 1px; background: var(--line); }
+  .srv:active { background: #f6f6f6; }
+  .srv-in { flex: 1; min-width: 0; }
+  .srv-n { display: block; font-size: 15px; font-weight: 500; color: var(--ink); }
+  .srv-s { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-size: 11.5px; color: var(--sub); }
+  .srv.off .srv-n { color: #9a9a9a; }
+  .go { flex: none; color: #c4c4c4; font-size: 16px; }
+
+  .meta { margin: 0 0 18px; text-align: center; font-size: 12.5px; color: var(--muted); }
+  .note { margin: 0 0 14px; text-align: center; font-size: 12px; color: #6f6f6f; }
+  .note.bad { color: #a4564e; }
+
+  .f { margin: 0 0 16px; }
+  .f label { display: block; margin: 0 0 7px; font-size: 11.5px; color: var(--sub); }
+  .f input { width: 100%; min-height: 46px; padding: 0 14px; border: 1px solid #e8e8e8;
+    border-radius: 12px; background: #fafafa; color: var(--ink); font-size: 14px; }
+  .f input:focus { outline: 0; border-color: #cfcfcf; background: #fff; }
+  .act { display: block; width: 100%; min-height: 46px; margin: 0 0 10px; border: 0;
+    border-radius: 12px; background: var(--accent); color: #fff; font-size: 14px;
+    text-align: center; line-height: 46px; text-decoration: none; cursor: pointer; }
+  .act.ghost { background: #f2f2f2; color: #5f5f5f; }
+  .act.danger { background: #f6eceb; color: #a4564e; }
+
+  .tool { padding: 12px 12px; position: relative; }
+  .tool + .tool::before { content: ''; position: absolute; top: 0; left: 12px; right: 12px;
+    height: 1px; background: var(--line); }
+  .tool-n { display: block; font-size: 13px; font-weight: 500;
+    font-family: ui-monospace, Menlo, monospace; }
+  .tool-w { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.65; color: var(--sub); }
+
+  .empty { margin: 28px 0; text-align: center; font-size: 13px; color: #9a9a9a; }
+  .foot { margin: 22px 2px 0; font-size: 11.5px; line-height: 1.8; color: var(--sub); }
+  .foot a { color: var(--muted); text-decoration: none; }
 `;
 
-const SCRIPT = `(function () {
-  var go = document.querySelector('[data-load]');
-  var box = document.querySelector('[data-tools]');
-  if (!go || !box) return;
-  go.addEventListener('click', function () {
-    go.disabled = true;
-    box.textContent = '在问每个服务要工具列表…十几个服务串行跑，要几秒。';
-    fetch('${P}/tools', { credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        go.disabled = false;
-        if (d.error) { box.textContent = '没问到：' + d.error; return; }
-        var servers = d.servers || {};
-        var names = Object.keys(servers);
-        if (!names.length) { box.textContent = '一个服务都没连上。'; return; }
-        box.innerHTML = names.map(function (s) {
-          var list = servers[s].map(function (t) {
-            return '<div class="tool"><span class="tool-n">' + t.name + '</span>'
-              + (t.what ? '<span class="tool-w">' + t.what + '</span>' : '') + '</div>';
-          }).join('');
-          return '<p class="sect">' + s + ' · ' + servers[s].length + ' 个工具</p>'
-            + '<div class="card">' + list + '</div>';
-        }).join('');
-      })
-      .catch(function (e) {
-        go.disabled = false;
-        box.textContent = '没问到：' + (e && e.message ? e.message : String(e));
-      });
-  });
-})();`;
-
-function page() {
-  // KNOWN 里有说明的先摆，其余连上了的摆在后面
-  const rows = KNOWN.map(([name, label, what, envKey]) => {
-    const on = isConnected(name);
-    return `<div class="srv${on ? '' : ' off'}">
-      <div class="srv-in">
-        <span class="srv-n">${esc(label)}</span>
-        ${what ? `<span class="srv-w">${esc(what)}</span>` : ''}
-        <span class="srv-k">${esc(envKey)}</span>
-      </div>
-      <span class="dot${on ? ' on' : ''}">${on ? '连上了' : '没连'}</span>
-    </div>`;
-  }).join('');
-
-  const n = KNOWN.filter(([name]) => isConnected(name)).length;
-
+function layout(body) {
   return `<!DOCTYPE html>
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>MCP · 晨暮星</title>
-<script>${HEAD_SCRIPT}<\/script>
+<script>${HEAD_SCRIPT}</script>
 <style>${CHROME_CSS}${TABS_CSS}${STYLE}</style>
 </head>
-<body><main>${renderMenu('/me')}
-<header class="hero"><h1 class="title">MCP</h1></header>
-<p class="lead">${n} / ${KNOWN.length} 连上了。这些是他自己醒来时能伸手去用的地方。</p>
-${rows}
-<div class="card" style="margin-top:16px">
-  <button type="button" data-load>看看每个服务有哪些工具</button>
-  <p class="hint">点一下才问：这个要对每个服务真发一次请求，没连上的还会先试重连。</p>
-</div>
-<div data-tools></div>
-<p class="hint" style="margin:16px 2px 0">要改地址或加服务，改 <code>.env</code> 里那些变量，
-  然后 <code>pm2 restart phosphor --update-env</code>。这一页只看不改——
-  网页上再存一份配置就是两处真相，改一半忘一半。</p>
-<a class="back" href="/me">‹ 回个人</a>
-</main>
+<body><main>${renderMenu('/me')}${body}</main>
 ${renderTabs('/me')}
-<script>${SCRIPT}${CHROME_SCRIPT}<\/script></body>
+<script>${CHROME_SCRIPT}</script></body>
 </html>`;
+}
+
+function send(res, body, status = 200) {
+  res.set('Cache-Control', 'no-store');
+  res.status(status).type('html').send(layout(body));
+}
+
+function back(res, where, params) {
+  const q = new URLSearchParams(params).toString();
+  res.redirect(302, `${where}${q ? `?${q}` : ''}`);
+}
+
+// 保存之后：按 .env 里现在的值重连这个服务，再把工具列表重读一遍
+// （聊天那边的提示词立刻跟着变，不用重启）。
+async function afterSave(name) {
+  const prefix = prefixOf(name);
+  const url = String(process.env[`${prefix}_MCP_URL`] ?? '').trim();
+  const token = String(process.env[`${prefix}_MCP_TOKEN`] ?? '').trim();
+  try {
+    await connectOne(name, url, token);
+  } catch (err) {
+    await refreshMcpTools();
+    return { error: `.env 存好了，但连不上：${err.message}` };
+  }
+  await refreshMcpTools();
+  return { ok: true };
 }
 
 export function registerMcpPage(app, { requireBasicAuth }) {
   app.get(P, requireBasicAuth, (req, res) => {
-    res.set('Cache-Control', 'no-store');
+    send(res, pageList(String(req.query.done ?? ''), String(req.query.err ?? '')));
+  });
+
+  // 加新的。要排在 /:name 前面，不然 new 会被当成一个服务名。
+  app.get(`${P}/new`, requireBasicAuth, (req, res) => {
+    send(res, pageForm({ done: String(req.query.done ?? ''), err: String(req.query.err ?? '') }));
+  });
+
+  app.post(`${P}/new`, requireBasicAuth, async (req, res) => {
+    const name = String(req.body?.name ?? '').trim().toLowerCase();
+    if (getServer(name)) return back(res, `${P}/${encodeURIComponent(name)}`, { err: '这个名字已经有了，直接改那个' });
+    const r = saveServer({ name, url: req.body?.url, token: req.body?.token, isNew: true });
+    if (!r.ok) return back(res, `${P}/new`, { err: r.error });
+    const got = await afterSave(r.name);
+    return back(res, `${P}/${encodeURIComponent(r.name)}`, got.ok ? { done: '连上了' } : { err: got.error });
+  });
+
+  app.get(`${P}/:name/tools`, requireBasicAuth, async (req, res) => {
+    const s = getServer(req.params.name);
+    if (!s) return send(res, pageList('', '没有这个服务'), 404);
     try {
-      res.send(page());
+      const tools = await listToolsOf(s.name);
+      send(res, pageTools(s, tools, ''));
     } catch (err) {
-      console.error('mcp page:', err);
-      res.status(500).send('这页出错了，看一下 vesper 的日志。');
+      send(res, pageTools(s, [], `拉不到：${err.message}`));
     }
   });
 
-  app.get(`${P}/tools`, requireBasicAuth, async (req, res) => {
-    try {
-      const all = await listAllTools();
-      const servers = {};
-      for (const t of all) {
-        const s = t._server || '?';
-        (servers[s] ||= []).push({
-          name: String(t.name ?? ''),
-          what: String(t.description ?? '').slice(0, 200),
-        });
-      }
-      res.json({ servers });
-    } catch (err) {
-      console.error('mcp page: 读不到工具列表', err.message);
-      res.status(500).json({ error: err.message });
-    }
+  app.get(`${P}/:name`, requireBasicAuth, (req, res) => {
+    const s = getServer(req.params.name);
+    if (!s) return send(res, pageList('', '没有这个服务'), 404);
+    send(res, pageForm({ s, done: String(req.query.done ?? ''), err: String(req.query.err ?? '') }));
+  });
+
+  app.post(`${P}/:name`, requireBasicAuth, async (req, res) => {
+    const name = String(req.params.name ?? '').toLowerCase();
+    const s = getServer(name);
+    if (!s) return send(res, pageList('', '没有这个服务'), 404);
+    const r = saveServer({ name, url: req.body?.url, token: req.body?.token, isNew: false });
+    if (!r.ok) return back(res, `${P}/${encodeURIComponent(name)}`, { err: r.error });
+    const got = await afterSave(name);
+    return back(res, `${P}/${encodeURIComponent(name)}`, got.ok ? { done: '保存了' } : { err: got.error });
+  });
+
+  // 在聊天里开关（状态记在 meta 里，见 echo-relay.js）。提示词是实时过滤的，不用重连。
+  app.post(`${P}/:name/toggle`, requireBasicAuth, (req, res) => {
+    const s = getServer(req.params.name);
+    if (!s) return send(res, pageList('', '没有这个服务'), 404);
+    setMcpOff(s.name, !isMcpOff(s.name));
+    back(res, `${P}/${encodeURIComponent(s.name)}`, { done: isMcpOff(s.name) ? '聊天里关掉了' : '聊天里打开了' });
+  });
+
+  app.post(`${P}/:name/delete`, requireBasicAuth, async (req, res) => {
+    const s = getServer(req.params.name);
+    if (!s) return send(res, pageList('', '没有这个服务'), 404);
+    const r = removeServer(s.name);
+    if (!r.ok) return back(res, `${P}/${encodeURIComponent(s.name)}`, { err: r.error });
+    await disconnectMcp(s.name);
+    await refreshMcpTools();
+    return back(res, P, { done: `${s.name} 已经断开` });
   });
 
   console.log(`mcp: 服务页 ${P}`);

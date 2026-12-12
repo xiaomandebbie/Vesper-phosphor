@@ -111,21 +111,44 @@ const STYLE = `
   }
   .subtitle { margin: 6px 0 0; font-family: "Cormorant Garamond", "Didot", "Bodoni 72", Georgia, serif;
     font-style: italic; font-size: 14px; letter-spacing: 0.2em; color: var(--muted); }
-  .mood-line { margin: 12px auto 0; max-width: 90%; font-size: 13px; line-height: 1.5; color: var(--muted);
+  .mood-line { margin: 10px auto 0; width: fit-content; max-width: 90%; padding: 3px 12px; font-size: 11.5px; line-height: 1.5; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 999px;
     word-break: break-word; }
   .mood-line .mood-label { color: var(--accent); margin-right: 4px; }
   .mood-link { display: inline-block; min-height: 44px; padding: 12px 10px; margin: -12px 0; color: inherit;
     text-decoration: none; border-radius: 12px; }
   .mood-link:active { background: rgba(77, 77, 77, 0.06); }
-  .mood-num { font-family: Georgia, "Times New Roman", serif; font-size: 15px; color: var(--accent); }
+  .mood-num { font-family: Georgia, "Times New Roman", serif; font-size: 13px; color: var(--accent); }
   .mood-sep { color: var(--gold); }
-  .mood-more { margin-left: 6px; color: var(--gold); font-size: 12px; white-space: nowrap; }
+  .mood-more { margin-left: 6px; color: var(--gold); font-size: 11px; white-space: nowrap; }
   .wake-line { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 6px; width: fit-content;
     max-width: 92%; margin: 12px auto 0; padding: 3px 12px; font-size: 12px; line-height: 1.6; font-style: italic;
-    color: var(--place); background: #ffffff; border: 1px solid var(--activity); border-radius: 999px; }
+    color: var(--place); background: transparent; border: 1px solid var(--line); border-radius: 999px; }
   .wake-k { font-weight: 600; }
   .wake-sep { color: var(--activity); }
   a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 「Vesper ✨ Phosphor」变成可点：弹日期面板 */
+  .sub-btn { border: none; background: none; cursor: pointer; padding: 8px 10px; margin: 2px 0 0;
+    font: inherit; display: inline-block; }
+  .day-note { margin: 10px 0 0; text-align: center; font-size: 12px; color: var(--muted); }
+  .day-note a { color: var(--accent); text-decoration: none; }
+  .day-sheet { position: fixed; inset: 0; z-index: 96; background: rgba(0, 0, 0, 0.28);
+    display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .day-sheet[hidden] { display: none; }
+  .day-box { width: 100%; max-width: 320px; background: #fff; border-radius: 16px; padding: 18px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18); }
+  .day-h { margin: 0 0 12px; font-size: 13px; letter-spacing: 0.1em; color: var(--muted); text-align: center; }
+  .day-in { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line);
+    border-radius: 11px; font-size: 15px; color: var(--ink); background: #fff; }
+  .day-acts { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .day-lk { color: var(--muted); font-size: 13px; text-decoration: none; padding: 10px 6px; }
+  .day-go { min-height: 38px; padding: 0 18px; border: none; border-radius: 11px;
+    background: #1a1a1a; color: #fff; font-size: 13.5px; }
+  /* 「允朔此刻」下面那一行：选择日期 / 一键已读 */
+  .act-bar { display: flex; align-items: center; justify-content: space-between;
+    width: 88%; margin: 10px auto 0; }
+  .act-lk { border: none; background: none; padding: 8px 6px; font-size: 11.5px;
+    color: #a8a8a8; letter-spacing: 0.06em; }
+  .act-lk:active { color: #7c7c7c; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 `;
 
@@ -134,34 +157,83 @@ function layout(body) {
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>晨暮星</title>
 <script>${HEAD_SCRIPT}</script>
 <style>${STYLE}${ANNIVERSARY_CSS}${ACTIVITY_STRIP_CSS}${CHROME_CSS}</style>
 </head>
-<body><main>${renderMenu('/home')}${body}</main><script>${ACTIVITY_STRIP_SCRIPT}${CHROME_SCRIPT}</script></body>
+<body><main>${renderMenu('/home')}${body}</main><script>${ACTIVITY_STRIP_SCRIPT}${CHROME_SCRIPT}</script>
+<script>
+(function () {
+  var sheet = document.querySelector('[data-day-sheet]');
+  var btns = document.querySelectorAll('[data-pick-day]');
+  if (sheet && btns.length) {
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () { sheet.hidden = false; });
+    }
+    sheet.addEventListener('click', function (e) { if (e.target === sheet) sheet.hidden = true; });
+    var go = sheet.querySelector('[data-day-go]');
+    var inp = sheet.querySelector('[data-day-in]');
+    if (go && inp) {
+      go.addEventListener('click', function () {
+        if (inp.value) location.href = '/home?day=' + encodeURIComponent(inp.value);
+      });
+    }
+  }
+})();
+</script></body>
 </html>`;
 }
 
+// 「Vesper ✨ Phosphor」保持原来的字体：只是一个 <p>，不套按钮
+function subtitle() {
+  return `<p class="subtitle" lang="en">Vesper<span aria-hidden="true">✨</span><span class="sr-only"> </span>Phosphor</p>`;
+}
+
+// 「允朔此刻」下面那一行：左边选日期，右边一键已读（都是浅灰小字）
+function actionBar() {
+  return `<p class="act-bar">
+    <button type="button" class="act-lk" data-pick-day>选择日期</button>
+    <button type="button" class="act-lk" data-act-readall>一键已读</button>
+  </p>`;
+}
+
+function dayPicker(day) {
+  const v = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : '';
+  return `<div class="day-sheet" data-day-sheet hidden>
+    <div class="day-box">
+      <p class="day-h">看哪一天</p>
+      <input type="date" class="day-in" data-day-in value="${escapeHtml(v)}" />
+      <div class="day-acts">
+        <a class="day-lk" href="/home">最近</a>
+        <button type="button" class="day-go" data-day-go>去看</button>
+      </div>
+    </div>
+  </div>`;
+}
 export function registerHomeRoutes(app, { requireBasicAuth }) {
   app.get('/home', requireBasicAuth, async (req, res) => {
     res.set('Cache-Control', 'no-store');
+    const day = String(req.query.day || '').trim();
+    const page = Number(req.query.act) || 1;
     try {
       const top = await getTopDrives();
       res.send(layout(`<header class="hero">
         <h1 class="title">晨暮星</h1>
-        <p class="subtitle" lang="en">Vesper<span aria-hidden="true">✨</span><span class="sr-only"> </span>Phosphor</p>
+        ${subtitle()}
         ${renderWakeLine()}
         ${renderAnniversaryCard()}
         ${renderMoodLine(currentMood(), top)}
-      </header>${renderActivityStrip(Number(req.query.act) || 1)}`));
+        ${actionBar()}
+        ${day ? `<p class="day-note"><a href="/home">看最近</a> · ${escapeHtml(day)} 这一天的行动</p>` : ''}
+      </header>${renderActivityStrip(page, day)}${dayPicker(day)}`));
     } catch (err) {
       console.error('home page: 渲染失败', err);
       // 情绪读不到也要把标题摆出来，不要整页 500
       res.send(layout(`<header class="hero">
         <h1 class="title">晨暮星</h1>
-        <p class="subtitle" lang="en">Vesper<span aria-hidden="true">✨</span><span class="sr-only"> </span>Phosphor</p>
-      </header>`));
+        ${subtitle()}
+      </header>${dayPicker('')}`));
     }
   });
 

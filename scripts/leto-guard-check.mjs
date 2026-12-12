@@ -1,0 +1,10 @@
+﻿import { prepareLetoComment } from '../src/leto-comment-guard.js';
+const ledger = JSON.parse((await import('node:fs')).readFileSync('data/leto-comment-ledger.json', 'utf8'));
+const [key] = Object.keys(ledger);
+const [moment] = key.split('|');
+console.log('账本里那条动态：', moment);
+const same = prepareLetoComment('leto_moment_comment', { moment_id: moment, text: '再回一条试试' });
+console.log('同一条动态再评论 ->', same.blocked ? '拦下' : '放行', '|', (same.reason || '').slice(0, 70));
+const other = prepareLetoComment('leto_moment_comment', { moment_id: 'mmt_OTHER_TEST_0001', text: '换一条动态看看' });
+console.log('换一条动态   ->', other.blocked ? '拦下' : '放行');
+process.exit(0);

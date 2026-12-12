@@ -94,7 +94,12 @@ async function openHttpClient(name, url, headers) {
   return client;
 }
 
+// 12-10：已经连上的不再连第二遍。
+// vesper 现在每 30 分钟刷一次工具列表（见 mcp-tools.js 的 startMcpRefresh），
+// 每次都走 connectAll；不在这里挡一下，每刷一次就多开一整套连接、
+// 旧的那些还关不掉。phosphor 启动时也只连一次，行为不变。
 export async function connectMcpStdio(name, command, args) {
+  if (clients[name]) return clients[name];
   connectors[name] = async () => {
     const client = new Client({ name: `phosphor-${name}`, version: '1.0.0' });
     await client.connect(new StdioClientTransport({ command, args }));
@@ -105,6 +110,7 @@ export async function connectMcpStdio(name, command, args) {
 }
 
 export async function connectMcpHttp(name, url, headers) {
+  if (clients[name]) return clients[name];
   // 先登记重连方式：启动时连不上，之后第一次调用时也能再试
   connectors[name] = () => openHttpClient(name, url, headers);
   clients[name] = await connectors[name]();
@@ -113,6 +119,34 @@ export async function connectMcpHttp(name, url, headers) {
 
 export function isConnected(name) {
   return Boolean(clients[realName(name)]);
+}
+
+// 12-10：/me/mcp 那个页面能改地址、能自己加服务，所以要能单独断开一个。
+// 断完把 connector 也删掉，不然下一次 withClient 会拿旧地址偷偷连回来。
+export async function disconnectMcp(name) {
+  const n = realName(name);
+  const old = clients[n];
+  delete clients[n];
+  delete connectors[n];
+  if (!old) return false;
+  try {
+    await old.close();
+  } catch {
+    // 已经坏了，关不掉不算错
+  }
+  console.log(`disconnected MCP: ${n}`);
+  return true;
+}
+
+// 页面上的「保存」：先断开旧的，再按新地址连一次。连上了才算改成功。
+export async function connectOne(name, url, token) {
+  const n = String(name ?? '').trim();
+  const u = String(url ?? '').trim().replace(/\/sse$/, '');
+  const t = String(token ?? '').trim();
+  await disconnectMcp(n);
+  await connectMcpHttp(n, u, t ? { Authorization: `Bearer ${t}` } : undefined);
+  console.log(`connected MCP: ${n}（页面上改的）`);
+  return n;
 }
 
 function isSessionError(err) {
@@ -167,6 +201,14 @@ async function withClient(rawName, fn) {
     const fresh = await reconnect(name);
     return fn(fresh);
   }
+}
+
+// 单个服务的工具列表（/me/mcp 的「拉取工具」用，不再全连一遍）。
+export async function listToolsOf(name) {
+  const n = realName(name);
+  if (!connectors[n] && !clients[n]) throw new Error(`MCP "${n}" 还没连上`);
+  const { tools } = await withClient(n, (c) => c.listTools());
+  return tools.filter((t) => !isBlocked(n, t.name));
 }
 
 export async function listAllTools() {
@@ -305,6 +347,28 @@ export async function connectAll() {
     }
   }
 
+  // 台灯（https://github.com/xiaomandebbie/Vesper-light），Streamable HTTP。
+  // 灯的全部逻辑在那个库里，这边只负责连上去——所以这里没有一行亮度或色温。
+  // LIGHT_MCP_URL 形如 http://127.0.0.1:3003/lamp/mcp，token 和那边的 LIGHT_MCP_TOKEN 同一个。
+  // 名字固定叫 light：动态页的行动卡（actions/activity.js）、/me/mcp 的列表都按这个名字认。
+  //
+  // 12-10：这段被 12-07 那次「sync: 把 VPS 线上工作区整理进仓库」整份覆盖时冲掉了，
+  // 从那以后台灯就没连上过——聊天里没有它的工具，/me/mcp 那行永远显示「没连」。
+  // 和 leto 那次丢块一个病，现在补回来。
+  if (process.env.LIGHT_MCP_URL) {
+    try {
+      const token = String(process.env.LIGHT_MCP_TOKEN ?? '').trim();
+      await connectMcpHttp(
+        'light',
+        process.env.LIGHT_MCP_URL,
+        token ? { Authorization: `Bearer ${token}` } : undefined
+      );
+      console.log('connected MCP: light');
+    } catch (err) {
+      console.error('could not connect MCP "light":', err.message);
+    }
+  }
+
   // Leto（https://leto.sarl）：那边有别人和别的 Agent，而且他能被叫醒——
   // 别人 @ 他、私聊他时，唤醒桥投一次精确唤醒进来（见 docs/14-leto.md）。
   // 这个连接断着的话，桥投进来的唤醒他接不住。名字固定叫 leto。
@@ -355,6 +419,30 @@ export async function connectAll() {
       console.log(`connected MCP: shopping（唤醒里${wakeCanBuy ? '可以' : '不能'}真买）`);
     } catch (err) {
       console.error('could not connect MCP "shopping":', err.message);
+    }
+  }
+
+  // 页面上自己加的（12-10）：.env 里任何 *_MCP_URL 没被上面认领的，按前缀当名字连上。
+  // 这样「+ 连接新的 MCP」只往 .env 写一行，不用改这个文件。
+  // 内置那几个名字有连字符、或者认的是别的变量（lutopia 的 *_ARGS），在上面单独处理过了。
+  const claimed = new Set([
+    'XIUCHAO', 'OMBRE_BRAIN', 'LUTOPIA', 'WORKKK', 'GARDEN',
+    'MUSIC', 'LIGHT', 'LETO', 'GALATEA', 'SHOPPING',
+  ]);
+  for (const [key, value] of Object.entries(process.env)) {
+    const m = /^([A-Z0-9_]+)_MCP_URL$/.exec(key);
+    if (!m || claimed.has(m[1]) || !String(value ?? '').trim()) continue;
+    const name = m[1].toLowerCase();
+    try {
+      const token = String(process.env[`${m[1]}_MCP_TOKEN`] ?? '').trim();
+      await connectMcpHttp(
+        name,
+        String(value).trim().replace(/\/sse$/, ''),
+        token ? { Authorization: `Bearer ${token}` } : undefined
+      );
+      console.log(`connected MCP: ${name}（页面上加的）`);
+    } catch (err) {
+      console.error(`could not connect MCP "${name}":`, err.message);
     }
   }
 }

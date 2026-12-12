@@ -83,7 +83,6 @@ const DEFAULT_GLYPH = {
   bar: '\u25cf',
   drives: '\u2727',
   jar: '\u2605',
-  diary: '\u270e',
   wallet: '\u25a0',
   forum: '\u2630',
 };

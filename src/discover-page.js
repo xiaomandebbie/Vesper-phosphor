@@ -32,6 +32,7 @@ import {
 import { renderTabs, TABS_CSS } from './tabs.js';
 import { renderAppGrid, APPS_CSS, APPS_SCRIPT, registerDiscoverAppRoutes } from './discover-apps.js';
 import { uranusEnabled } from './uranus-proxy.js';
+import { NOTES_BOOKS, isBookEnabled } from './notes-books.js';
 
 const PREFIX = '/discover';
 const AI_NAME = process.env.AI_DISPLAY_NAME || 'TA';
@@ -86,8 +87,8 @@ function spots() {
     {
       key: 'notes',
       name: '\u7b14\u8bb0\u672c',
-      what: '\u4ed6\u7ed9\u81ea\u5df1\u7559\u7684\u8bf4\u660e\u4e66\uff1a\u89c4\u5219\u3001\u8fdb\u5ea6\u3001\u4e0b\u6b21\u4ece\u54ea\u63a5',
-      meta: '\u56db\u672c\u56fa\u5b9a \u00b7 \u4f60\u4e5f\u80fd\u6539',
+      what: '\u56db\u672c\u56fa\u5b9a\uff1a\u65e5\u8bb0\u3001\u653b\u7565\u3001\u7591\u60d1\u3002\u5f00\u5173\u5728\u7b14\u8bb0\u672c\u90a3\u4e00\u9875\u91cc\u9010\u672c\u5f00',
+      meta: '\u4ed6\u5f00\u5de5\u524d\u8bfb\u3001\u6536\u5de5\u5199',
       href: '/notes',
     },
     {
@@ -137,14 +138,6 @@ function spots() {
       href: '/moments/star-jar',
     },
     {
-      key: 'diary',
-      name: '\u65e5\u8bb0',
-      what: 'heartbeat \u9192\u6765\u5199\u7684\u90a3\u4e9b\u6bb5',
-      meta: '\u6309\u5929\u5206 \u00b7 \u53ea\u8bfb',
-      href: diaryDir() ? '/diary' : externalUrl('NAV_DIARY_URL'),
-      note: '\u6ca1\u914d HEARTBEAT_DIARY_DIR',
-    },
-    {
       key: 'wallet',
       name: '\u5c0f\u94b1\u5305',
       what: '\u4ed6\u81ea\u5df1\u7684\u8d26\uff1a\u4f59\u989d\u3001\u6d41\u6c34\u3001\u8bb0\u7684\u90a3\u51e0\u7b14',
@@ -189,6 +182,55 @@ const STYLE = `
   main { position: relative; z-index: 1; max-width: 600px; margin: 0 auto; padding: 18px 16px 48px; }
 `;
 
+// 四本笔记本，一本一行：左边书名（点进去看内容），右边一个开关。
+// 关掉的那本：开工前不读、收工也不写。改完当场生效，不用重启。
+function renderBooks() {
+  const rows = NOTES_BOOKS.map((b) => {
+    const on = isBookEnabled(b.slug);
+    return `<li class="nb">
+      <a class="nb-name" href="/notes/${b.slug}">${escapeHtml(b.name)}</a>
+      <label class="sw">
+        <input type="checkbox" name="book" value="${b.slug}"${on ? ' checked' : ''}>
+        <span class="sw-track"><span class="sw-dot"></span></span>
+      </label>
+    </li>`;
+  }).join('');
+  return `<section class="nbs">
+    <h2 class="nbs-h">\u7b14\u8bb0\u672c</h2>
+    <form class="nbs-form" method="post" action="/notes-books">
+      <ul class="nbs-list">${rows}</ul>
+    </form>
+  </section>`;
+}
+
+const BOOKS_CSS = `
+  .nbs { margin: 26px 0 0; }
+  .nbs-h { margin: 0 6px 6px; font-size: 12px; font-weight: 600; color: #9a9a9a; letter-spacing: .04em; }
+  .nbs-list { list-style: none; margin: 0; padding: 0; }
+  .nb { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 6px; position: relative; }
+  .nb + .nb::before { content: ''; position: absolute; top: 0; left: 6px; right: 6px;
+    height: 1px; background: #eeeeee; }
+  .nb-name { font-size: 14px; color: #252525; text-decoration: none; }
+  .nb-name:active { opacity: .6; }
+  .sw { position: relative; flex: none; cursor: pointer; }
+  .sw input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .sw-track { display: block; width: 44px; height: 26px; border-radius: 999px; background: #e2e2e2;
+    transition: background .22s ease; }
+  .sw-dot { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18);
+    transition: transform .22s cubic-bezier(.34,1.3,.64,1); }
+  .sw input:checked + .sw-track { background: #6f6f6f; }
+  .sw input:checked + .sw-track .sw-dot { transform: translateX(18px); }
+`;
+
+const BOOKS_SCRIPT = `(function(){
+  var f = document.querySelector('.nbs-form');
+  if (f) f.addEventListener('change', function () {
+    if (f.submit) f.submit();
+  });
+})();`;
+
 function layout(body) {
   return `<!DOCTYPE html>
 <html lang="zh">
@@ -197,11 +239,11 @@ function layout(body) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>\u53d1\u73b0 \u00b7 \u6668\u66ae\u661f</title>
 <script>${HEAD_SCRIPT}<\/script>
-<style>${STYLE}${APPS_CSS}${CHROME_CSS}${TABS_CSS}</style>
+<style>${STYLE}${APPS_CSS}${BOOKS_CSS}${CHROME_CSS}${TABS_CSS}</style>
 </head>
 <body><main>${renderMenu(PREFIX)}${body}</main>
 ${renderTabs(PREFIX)}
-<script>${APPS_SCRIPT}${CHROME_SCRIPT}<\/script></body>
+<script>${APPS_SCRIPT}${BOOKS_SCRIPT}${CHROME_SCRIPT}<\/script></body>
 </html>`;
 }
 

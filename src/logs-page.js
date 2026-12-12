@@ -44,7 +44,7 @@ const PREFIX = '/logs';
 // 一个进程显示最近几条。.env 的 PM2_LOG_LINES 可改，不填是 50，上限 500
 const LIMIT = (() => {
   const n = Number(String(process.env.PM2_LOG_LINES ?? '').trim());
-  return Number.isInteger(n) && n > 0 ? Math.min(n, 500) : 50;
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 500) : 100;
 })();
 
 const TAIL_BYTES = 256 * 1024;
@@ -179,8 +179,9 @@ function parseEntries(text, stream) {
 function readProcessLog(proc) {
   const all = [];
   for (const f of proc.files) all.push(...parseEntries(tailText(f.file, f.size), f.stream));
-  all.sort((a, b) => a.ts - b.ts);
-  return all.slice(-LIMIT);
+  // 12-09 小满：只按时间排，新→旧，error 和正常混在一起（只靠字色区分）。
+  all.sort((a, b) => b.ts - a.ts);
+  return all.slice(0, LIMIT); // 排序后取最前面这 LIMIT 条 = 最近的
 }
 
 function renderTabs(list, current) {
@@ -199,10 +200,8 @@ function renderTabs(list, current) {
 
 function renderEntries(entries) {
   if (!entries.length) return '<p class="empty">这个进程还没写过日志。</p>';
-  // 新的在上面——打开就看见最近发生什么，不用滚到底
+  // 进来就是新的在上面（readProcessLog 已经按时间倒好序了，别再翻一次）
   return `<ol class="lines">${entries
-    .slice()
-    .reverse()
     .map(
       (e) => `<li class="line ${e.stream === 'error' ? 'err' : 'out'}">
       <div class="meta"><span class="t">${escapeHtml(e.time || '—')}</span><span class="tag">${
@@ -254,22 +253,23 @@ const STYLE = `
   .tab.on::before { content: '\u2726'; margin-right: 6px; font-size: 11px; color: #dadada; }
   .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .note { font-size: 12px; line-height: 1.6; color: var(--muted); margin: -6px 2px 16px; }
+  /* 12-09 小满：终端风格、字小一点、放得下更多；不要方框，用细线分。 */
   .lines { list-style: none; margin: 0; padding: 0; }
-  .line { background: var(--card); border: 1px solid var(--line); border-left: 4px solid #bdbdbd;
-    border-radius: 12px; padding: 10px 14px 12px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(39, 39, 39, 0.05); }
-  .line.err { border-left-color: #777777; background: rgba(119, 119, 119, 0.05); }
+  .line { background: transparent; border: none; border-radius: 0;
+    padding: 7px 2px 8px; margin: 0; border-bottom: 1px solid #ededed; }
+  .line.err { background: transparent; }
+  .line.err .msg { color: #9a4a4a; }
   .meta { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-  .meta .t { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .meta .t { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .meta .tag { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
     border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; }
   .line.err .meta .tag { color: #777777; border-color: #777777; }
   .msg { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+    font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
   .empty, .notice { background: var(--card); border-radius: 14px; padding: 16px; font-size: 14px; line-height: 1.6;
     border-left: 4px solid var(--gold); }
   /* 夜里底色是深紫，红线和标签要提亚才看得见；卡底透一点红，和普通条区分开 */
-  html[data-face="night"] .line.err, html[data-face="dusk"] .line.err {
-    border-left-color: #9f9f9f; background: rgba(159, 159, 159, 0.1); }
+  html[data-face="night"] .line.err .msg, html[data-face="dusk"] .line.err .msg { color: #c98a8a; }
   html[data-face="night"] .line.err .meta .tag, html[data-face="dusk"] .line.err .meta .tag {
     color: #bababa; border-color: #868686; }
   @media (max-width: 420px) { .title { font-size: 34px; } .msg { font-size: 12px; } }
@@ -327,7 +327,7 @@ function layout(title, body) {
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="robots" content="noindex" />
 <title>${escapeHtml(title)}</title>
 <script>${HEAD_SCRIPT}</script>

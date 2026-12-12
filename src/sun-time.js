@@ -185,8 +185,7 @@ export function faceAttrs(ms = Date.now()) {
 // 注意：本体的 opacity 是 --star，不能拿来做动画（一动画就把 --star 盖掉，白天也会冒星），
 // 所以本体闪的是亮度，两个伪元素闪的是自己的透明度。
 export const FACE_CSS = `
-  body { background: linear-gradient(180deg, var(--bg1) 0%, var(--bg2) 55%, var(--bg3) 100%);
-    transition: background 1.2s linear, color 1.2s linear; }
+  body { background: linear-gradient(180deg, var(--bg1) 0%, var(--bg2) 55%, var(--bg3) 100%); }
   .sky { position: fixed; inset: 0; z-index: 9; pointer-events: none; opacity: var(--star, 0);
     transition: opacity 1.6s linear;
     filter: drop-shadow(0 0 5px rgba(238, 238, 238, 0.75));
@@ -261,93 +260,29 @@ export const FACE_CSS = `
 
 // 页面自己按分钟重算。跨过日出日落那一刻会自己换过去，不用刷新。
 // 过渡段里每 30 秒挪一点，平时每分钟看一眼就够。
+//
+// 12-10 小满：「不需要早晚过渡颜色了」。
+//
+// 从这一版起页面只有一套颜色（NEUTRAL）。上面那套天文计算一行没删，留给
+// 想知道「现在是不是晚上」的地方（发现页的书架），但页面不再跟着时间换色，
+// 也不再往 <html> 上写 data-face / data-dark。
+//
+// 必须停掉 data-face 的原因：tabs.js 里那几条 `html[data-face="night"] .vp-tabs`
+// 会把底栅换成深灰底 + #434343 描边。长沙冬天六点多就进 night，一换页底栅就
+// 变黑，玻璃也被那层深底糊住 —— 「看不出区别」有一半是它。
 export const FACE_SCRIPT = `(function () {
-  var LAT = ${LAT}, LON = ${LON}, TZ = ${JSON.stringify(process.env.TIME_ZONE || 'Asia/Shanghai')};
-  var DAWN_B = ${DAWN_BEFORE}, DAWN_A = ${DAWN_AFTER}, DUSK_B = ${DUSK_BEFORE}, DUSK_A = ${DUSK_AFTER};
-  var P = ${JSON.stringify(PALETTE)};
-  var FADE = ${JSON.stringify(FADE_KEYS)};
-  var rad = Math.PI / 180;
-  function jdMid(y, m, d) {
-    if (m <= 2) { y -= 1; m += 12; }
-    var A = Math.floor(y / 100), B = Math.floor(A / 4), C = 2 - A + B;
-    return C + d + Math.floor(365.25 * (y + 4716)) + Math.floor(30.6001 * (m + 1)) - 1524.5;
-  }
-  function sun(y, m, d) {
-    var n = Math.round(jdMid(y, m, d) + 0.5 - 2451545);
-    var J = n + 0.0009 - LON / 360;
-    var M = (357.5291 + 0.98560028 * J) % 360, Mr = M * rad;
-    var C = 1.9148 * Math.sin(Mr) + 0.02 * Math.sin(2 * Mr) + 0.0003 * Math.sin(3 * Mr);
-    var lr = ((M + C + 180 + 102.9372) % 360) * rad;
-    var Jtr = 2451545 + J + 0.0053 * Math.sin(Mr) - 0.0069 * Math.sin(2 * lr);
-    var dec = Math.asin(Math.sin(lr) * Math.sin(23.4397 * rad)), phi = LAT * rad;
-    var cw = (Math.sin(-0.833 * rad) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec));
-    var ms = function (jd) { return (jd - 2440587.5) * 86400000; };
-    if (cw > 1) return { polar: 'night' };
-    if (cw < -1) return { polar: 'day' };
-    var w = Math.acos(cw) / rad;
-    return { rise: ms(Jtr - w / 360), set: ms(Jtr + w / 360) };
-  }
-  function ymd(ms) {
-    try {
-      var p = new Intl.DateTimeFormat('en-US', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
-        .formatToParts(new Date(ms)).reduce(function (o, x) { o[x.type] = x.value; return o; }, {});
-      return { y: +p.year, m: +p.month, d: +p.day };
-    } catch (e) {
-      var dt = new Date(ms);
-      return { y: dt.getFullYear(), m: dt.getMonth() + 1, d: dt.getDate() };
-    }
-  }
-  function face(ms) {
-    var w = ymd(ms), s = sun(w.y, w.m, w.d);
-    if (s.polar) return { f: s.polar === 'day' ? 'day' : 'night', t: 0 };
-    var da = s.rise - DAWN_B * 60000, db = s.rise + DAWN_A * 60000;
-    var ua = s.set - DUSK_B * 60000, ub = s.set + DUSK_A * 60000;
-    var cl = function (x) { return x < 0 ? 0 : x > 1 ? 1 : x; };
-    if (ms >= da && ms < db) return { f: 'dawn', t: cl((ms - da) / (db - da)) };
-    if (ms >= ua && ms < ub) return { f: 'dusk', t: cl((ms - ua) / (ub - ua)) };
-    if (ms >= db && ms < ua) return { f: 'day', t: 0 };
-    return { f: 'night', t: 0 };
-  }
-  // 底色插值，文字色在中点整组翻面 —— 和服务端同一套规矩
-  function blend(stops, t) {
-    var n = stops.length - 1;
-    var x = (t < 0 ? 0 : t > 1 ? 1 : t) * n;
-    var i = Math.min(Math.floor(x), n - 1);
-    var k = x - i, A = stops[i], B = stops[i + 1];
-    var side = k < 0.5 ? A : B;
-    var out = { dark: side.dark }, key;
-    for (key in A) {
-      if (key === 'dark') continue;
-      if (key === 'star') { out.star = A.star + (B.star - A.star) * k; continue; }
-      out[key] = FADE.indexOf(key) >= 0
-        ? A[key].map(function (v, j) { return Math.round(v + (B[key][j] - v) * k); })
-        : side[key];
-    }
-    return out;
-  }
-  function pal(f, t) {
-    if (f === 'dawn') return blend([P.night, P.dawn, P.day], t);
-    if (f === 'dusk') return blend([P.day, P.dusk, P.night], t);
-    return P[f] || P.day;
-  }
-  var root = document.documentElement;
-  function apply() {
-    var c = face(Date.now()), p = pal(c.f, c.t), key;
-    root.setAttribute('data-face', c.f);
-    if (p.dark) root.setAttribute('data-dark', ''); else root.removeAttribute('data-dark');
-    for (key in p) {
-      if (key === 'dark') continue;
-      if (key === 'star') { root.style.setProperty('--star', (+p.star).toFixed(3)); continue; }
-      var v = p[key];
-      root.style.setProperty('--' + key, v.length > 3
+  try {
+    var root = document.documentElement;
+    root.removeAttribute('data-face');
+    root.removeAttribute('data-dark');
+    var p = ${JSON.stringify(PALETTE.day)};
+    for (var k in p) {
+      if (k === 'dark') continue;
+      if (k === 'star') { root.style.setProperty('--star', '0'); continue; }
+      var v = p[k];
+      root.style.setProperty('--' + k, v.length > 3
         ? 'rgba(' + v[0] + ',' + v[1] + ',' + v[2] + ',' + v[3] + ')'
         : 'rgb(' + v[0] + ',' + v[1] + ',' + v[2] + ')');
     }
-    return c.f === 'dawn' || c.f === 'dusk' ? 30000 : 60000;
-  }
-  var timer;
-  function loop() { clearTimeout(timer); timer = setTimeout(function () { loop(); }, apply()); }
-  loop();
-  // 手机息屏放回口袋再掏出来，可能已经天黑了，回到前台立刻重算
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) loop(); });
+  } catch (e) {}
 })();`;

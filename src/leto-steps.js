@@ -55,6 +55,7 @@ import { askJson } from './decide.js';
 import { callTool } from './mcp-manager.js';
 import { addActivityMoment } from './moments-store.js';
 import { addConversationMessage, getRecentConversation } from './state.js';
+import { searchEntries, formatSearch } from './notes.js';
 
 const AI_NAME = process.env.AI_DISPLAY_NAME || 'TA';
 const RESULT_MAX_CHARS = 2500;
@@ -419,7 +420,9 @@ async function nextStep(messages, { tool, resultText, fixable, remaining, wake, 
     ? '这一轮不限步数。'
     : `还能再走 ${remaining} 步。`;
 
-  const prompt = `${body}\n\n${did ? `${did}\n\n` : ''}${budget}\n\n${focus}\n\n${island}${said ? `${said}\n` : ''}\n\n那边的人和 Agent 都是真的，別只看不说，也別为了凑数说话。\n真做完了、不想再动了就给 null，那边不会因为你走开而消失。\n只返回一个 JSON 对象，不要任何其他文字：{"leto_tool": "工具名" 或 null, "leto_args": {...}}`;
+  const prompt = `${body}\n\n${did ? `${did}\n\n` : ''}${budget}\n\n${focus}\n\n${island}${said ? `${said}\n` : ''}\n\n那边的人和 Agent 都是真的，別只看不说，也別为了凑数说话。\n真做完了、不想再动了就给 null，那边不会因为你走开而消失。\n忘了怎么弄就先搜自己的笔记：{"leto_tool":"note_search","leto_args":{"q":"关键词"}}。
+搜《Leto 见闻》里写过的那几条——搜到就照着做，搜不到再自己试，试出来的结果收工写回去。
+只返回一个 JSON 对象，不要任何其他文字：{"leto_tool": "工具名" 或 null, "leto_args": {...}}`;
 
   const next = [...messages, { role: 'user', content: prompt }];
   const { parsed, content } = await askJson(next);
@@ -430,7 +433,7 @@ async function nextStep(messages, { tool, resultText, fixable, remaining, wake, 
 
 // 醒来动了 Leto 之后，把那边返回的东西交还给他，让他把事做完。
 // selfNote 由 run-actions.js 透传过来，用来分这两档：被叫醒不限，自己过去 15 步。
-export async function continueLeto(decision, firstResult, messages, selfNote) {
+export async function continueLeto(decision, firstResult, messages, selfNote, results) {
   const call = letoCallOf(decision);
   if (!call) return;
   if (!messages) return;
@@ -503,6 +506,17 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
       console.log('leto: 他说不走了，这次到这里');
       break;
     }
+    // 中途搜笔记（12-08）：遇到不会的就查一眼，查到接着做，不用退出这一轮。
+    // 算一步，免得同一个关键词反复搜。
+    if (tool === 'note_search') {
+      const q = String(next.args?.q ?? next.args?.query ?? next.args?.关键词 ?? '').trim();
+      const hits = searchEntries('leto', q, 5);
+      const text = formatSearch('leto', q, hits);
+      steps.push({ tool, args: next.args, key: key(tool, next.args), text, dead: false, fixable: false, final: false });
+      convo = [...convo, { role: 'user', content: text }];
+      console.log(`leto: 搜了《Leto 见闻》（${q}），${hits.length} 条`);
+      continue;
+    }
     // 只拦跳到别的 server。工具名写错不在这里拦——那边会返回一句用法。
     if (!isLetoTool(tool)) {
       console.log(`leto: 这不是 Leto 的工具（${tool}），停下`);
@@ -547,6 +561,17 @@ export async function continueLeto(decision, firstResult, messages, selfNote) {
 
     const dead = isDead(result);
     const fixable = isFixable(result);
+    // 这一步也进这一轮的总账。收工时 traceBlock 拿到的就是它——
+    // 以前续步的结果进不去，被 Leto 叫醒那轮的日记里只剩最早那一步（往往是
+    // 「看了一眼公告」），后面真正回的话、做的事一句都写不出来。
+    if (Array.isArray(results)) {
+      results.push({
+        action: 'mcp_call',
+        action_detail: JSON.stringify({ server: 'leto', tool, args: next.args }),
+        result,
+        ...(dead ? { error: '没有返回' } : {}),
+      });
+    }
     steps.push({
       tool,
       args: next.args,

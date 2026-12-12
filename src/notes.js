@@ -70,10 +70,15 @@ export const SLUGS = Object.keys(BOOKS);
 export const isBook = (slug) => Object.hasOwn(BOOKS, String(slug ?? '').trim());
 export const titleOf = (slug) => BOOKS[slug]?.title ?? slug;
 
-// 三类板块。顺序就是页面和读取时的显示顺序。
+// 四类板块。顺序就是页面和读取时的显示顺序。
+//
+// plan 是 12-08 加的（小满：「日记和攻略和下一次的计划」）：攻略记的是「世界怎么运转」，
+// 计划记的是「我下次来先干什么」。分开是因为它们的寿命不一样——
+// 攻略一直有效，计划做完就废，得删。
 export const SECTIONS = {
   diary: { title: '日记', what: '今天在那边做了什么，一天一条' },
-  guide: { title: '攻略', what: '摸到的门道、规则、价钱' },
+  guide: { title: '攻略', what: '摸到的门道、规则、价钱、踩过的坑' },
+  plan: { title: '计划', what: '下次来先做什么、还差什么' },
   question: { title: '疑惑', what: '想不通的、要确认的' },
 };
 export const SECTION_KEYS = Object.keys(SECTIONS);
@@ -197,6 +202,93 @@ export function addEntry(slug, content, author = 'assistant', section = DEFAULT_
   };
 }
 
+// ── 日记只往后添（12-12 修）──
+//
+// 原来的做法是：模型把整条复述一遍，代码看「新内容有没有把旧内容原样包含」，
+// 没有就把旧的整段接在前面。两头都不牢：
+//   模型复述长文会换序、漏行、整段重贴（12-11 的 #282 2314 字里 24 行是重复的，
+//   06:25 那行还跑到了 06:21 前面）；
+//   保险一触发就是「旧 + 近似旧的 + 新」，一整层重复。
+//
+// 现在改成按行接：日期头只留一条；行按原文逐行比，已经有的不再添。
+// 模型只给新行也接得上，给了整条复述也叠不出重复。
+const DIARY_HEADER_RE = /^(\d{1,2}-\d{1,2})(?:\s*（[^）]*）)?\s*$/;
+const DIARY_LINE_RE = /^(\d{1,2}:\d{2})[　\s]*(.+)$/;
+
+function splitDiary(text) {
+  const headers = [];
+  const lines = [];
+  for (const raw of String(text ?? '').split('\n')) {
+    const t = raw.trim();
+    if (!t) continue;
+    const h = DIARY_HEADER_RE.exec(t);
+    if (h) {
+      headers.push(t);
+      continue;
+    }
+    lines.push(t);
+  }
+  return { headers, lines };
+}
+
+// 同一行只差时间戳（06:21 那条和 06:25 那条一字不差）也算重复。
+// 只对长得像整句的行这么做：短句「吃了个面包」一天里出现两次是正常的。
+const lineBody = (line) => (DIARY_LINE_RE.exec(line)?.[2] ?? line).replace(/\s+/g, '');
+
+// 只差一两个字的重写（「恢复剂」/「恢复药剂」）也算同一条。
+// 这是 12-11 #282 里最后剩下的那对：时间一样、句子差一个字。
+function bigrams(s) {
+  const t = String(s ?? '').replace(/\s+/g, '');
+  const out = new Set();
+  for (let i = 0; i < t.length - 1; i += 1) out.add(t.slice(i, i + 2));
+  return out;
+}
+
+function similarLine(a, b) {
+  const A = bigrams(a);
+  const B = bigrams(b);
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const x of A) if (B.has(x)) hit += 1;
+  return hit / (A.size + B.size - hit);
+}
+
+const SIMILAR_LINE = 0.9;
+
+export function appendDiary(oldText, newText) {
+  const old = splitDiary(oldText);
+  const add = splitDiary(newText);
+
+  const lines = [...old.lines];
+  const seen = new Set(lines);
+  const keptBodies = lines.map(lineBody).filter((b) => b.length >= 20);
+
+  let appended = 0;
+  for (const l of add.lines) {
+    if (seen.has(l)) continue;
+    const b = lineBody(l);
+    // 只换了时间的同一条；或者只差一两个字的同一条
+    if (b.length >= 20 && keptBodies.some((k) => k === b || similarLine(k, b) >= SIMILAR_LINE)) {
+      continue;
+    }
+    seen.add(l);
+    if (b.length >= 20) keptBodies.push(b);
+    lines.push(l);
+    appended += 1;
+  }
+
+  const header = old.headers[0] || add.headers[0] || '';
+  const body = lines.join('\n');
+  const merged = header ? `${header}\n${body}` : body;
+
+  if (appended < add.lines.length) {
+    console.log(
+      `notes: 日记去重，接了 ${appended} 行（他给了 ${add.lines.length} 行，其余已经在了）`
+    );
+  }
+  return merged;
+}
+
 // 改一条。created_at 不动——这条是什么时候摸出来的这件事没变。
 // 往期日记拒绝（小满 11-19：「今天的能改。往期只能阅读」）。
 export function editEntry(id, content, author = 'assistant') {
@@ -208,20 +300,26 @@ export function editEntry(id, content, author = 'assistant') {
   }
   const text = String(content ?? '').trim();
   if (!text) throw new Error('改成空的等于删，要删用 deleteEntry');
+
+  // 12-09 小满：「Leto 唤醒了几次，但日记一直不更新，好像还是把原文删了写的新的」。
+  // 12-12 改成按行接（见 appendDiary）：模型给的不管是新行还是整条复述，
+  // 都只把还没出现过的行接在后面。
+  const merged = entry.section === 'diary' ? appendDiary(entry.content, text) : text;
+
   const who = author === 'user' ? 'user' : 'assistant';
   const now = Date.now();
   stmt('UPDATE note_entries SET content = ?, updated_at = ?, author = ? WHERE id = ?').run(
-    text,
+    merged,
     now,
     who,
     entry.id
   );
-  console.log(`notes: 《${titleOf(entry.slug)}》改了 #${entry.id}（${text.length} 字，${who}）`);
+  console.log(`notes: 《${titleOf(entry.slug)}》改了 #${entry.id}（${merged.length} 字，${who}）`);
   return {
     id: entry.id,
     slug: entry.slug,
     section: entry.section,
-    chars: text.length,
+    chars: merged.length,
     author: who,
     updatedAt: now,
   };
@@ -314,6 +412,47 @@ export function stampOf(e) {
   return `${made} 记下，${when(e.updated_at)} 改过`;
 }
 
+// ── 关键词搜攻略（12-08） ──
+//
+// 小满要的形态：像 Ombre Brain 那样「遇到不会的先搜一下」。
+// 不调模型、不联网：把查询拆成词，在条目正文里数命中，词越长权重越高。
+// 中途搜（leto-steps / xiuchao-steps 的 note_search）和工具都走这一个。
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function searchEntries(slug, query, limit = 5) {
+  const q = String(query ?? '').trim();
+  if (!q || !isBook(slug)) return [];
+  const terms = [...new Set(q.split(/[\s,，、。；;]+/).filter(Boolean))];
+  const scored = [];
+  for (const e of listEntries(slug)) {
+    const text = String(e.content ?? '');
+    let score = 0;
+    for (const t of terms) {
+      if (!t) continue;
+      const hits = text.match(new RegExp(escRe(t), 'g'));
+      if (hits) score += hits.length * (t.length >= 2 ? 2 : 1);
+    }
+    if (text.includes(q)) score += 3;
+    // 标题/攻略类优先一点：日记是叙事，搜到了也只是背景
+    if (e.section === 'guide') score += 0.5;
+    if (score > 0) scored.push({ ...e, score });
+  }
+  scored.sort((a, b) => b.score - a.score || (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  return scored.slice(0, Math.max(1, limit));
+}
+
+export function formatSearch(slug, query, hits) {
+  if (!hits.length) {
+    return `《${titleOf(slug)}》里没搜到「${query}」。这次自己试——试出结果了，收工时写进攻略。`;
+  }
+  const lines = hits.map((e) => `#${e.id}【${sectionTitleOf(e.section)}】${e.content}`);
+  return [
+    `《${titleOf(slug)}》里搜到 ${hits.length} 条（关键词「${query}」）：`,
+    '',
+    ...lines,
+  ].join('\n');
+}
+
 // 给模型看的一段：开工前把对应那一本原文交给他。
 // 按板块分段，编号要给——不给编号他没法说「改第几条」。
 export function describeNote(slug) {
@@ -324,7 +463,7 @@ export function describeNote(slug) {
       `《${titleOf(slug)}》还是空的——这是第一次。`,
       '',
       '这次做完之后把该留的添进去：今天做了什么（日记）、摸到的门道（攻略）、',
-      '想不通的（疑惑）。',
+      '下次来先干什么（计划）、想不通的（疑惑）。',
     ].join('\n');
   }
 
@@ -426,26 +565,32 @@ export function updatePrompt(slug, results) {
     ? [
         `今天的日记是 #${today.id}（已经 ${today.content.length} 字）。用 edit 把这一轮追到它后面，别另开新的。`,
         '',
-        '追的时候把原文原样拄过来，最后另起一行写这一次：',
+        '**edit 里只写这一次新加的那几行，从 HH:MM 开始；前面的原文一个字都不用带。**',
+        '系统会把它接在后面，已经有的行会自动去掉——别整条复述，复述长了会走样（换序、贴重）。',
+        '',
+        '这一次写：',
         '',
         '  HH:MM　这一次发生了什么。像记事一样写：谁说了什么、你回了什么、拿到了什么、看见了什么。',
         '  不写工具名——不是「看了看小岛」，而是「走到花田东边，看见三只独角仙蹲在松树底下」。',
         '  一到五句话，别超 100 字。',
         '',
-        '不要改前面那几行，它们是之前几次记下的。',
+        '前面那几行是之前几次记下的，不用动。',
       ].join('\n')
     : [
-        '今天的日记还没开。用 add 开一条（section 填 "diary"），第一行写日期：',
+        '今天的日记还没开。用 add 开一条（section 填 "diary"）。第一行写日期：',
         '',
+        `  ${mmdd}`,
         isLeto
-          ? `  ${mmdd}（岛上第 N 天）　← 第几天看岛那里写着`
-          : `  ${mmdd}`,
+          ? '  （岛上看得到自己是第几天，就在日期后面加个括号写上；看不到就只写日期。）'
+          : '',
         '  HH:MM　这一次发生了什么。像记事一样写：谁说了什么、你回了什么、拿到了什么、看见了什么。',
         '  不写工具名——不是「看了看小岛」，而是「走到花田东边，看见三只独角仙蹲在松树底下」。',
         '  一到五句话，别超 100 字。',
         '',
-        '以后今天每醒一次就 edit 这一条、往后面追一行。',
-      ].join('\n');
+        '以后今天每醒一次就 edit 这一条、往后面追一行（只写新加的行，别带原文）。',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
   return [
     traceBlock(results),
@@ -456,18 +601,38 @@ export function updatePrompt(slug, results) {
     '  edit   改那一条（用上面的 #号）',
     '  delete 删掉（用 #号）',
     '',
-    '三个板块：',
+    '四个板块：',
     '  diary    日记。一天一条，条里每次醒来追一行',
     '  guide    攻略。规则、价钱、门道、踩过的坑——这些不跟日期绑定',
+    '  plan     计划。只写「还没做的」；做完的那条用 delete 删掉，别留着',
     '  question 疑惑。想不通的、要确认的。想通了就 delete 掉或者改成 guide',
+    '',
+    '── 怎么才算「学到」──',
+    '',
+    '攻略里每一条都要是**下次能照着做**的句子，不是这一轮的叙述：',
+    '  做 A 之前先 B。',
+    '  C 会失败，因为 D——下次先 E。',
+    '  X 值多少钱、几级能打、那个 NPC 在哪个地方。',
+    '',
+    '**这一次做错了**：写清错在哪一步、为什么、下次怎么避开。',
+    '**这一次尝到甜头**：写清是什么条件让它成的——换个地方、换个顺序还成不成。',
+    '所以「又试了一次」「还是不行」「返回没到眼前」这种没有内容的句子不要写，那等于没记。',
+    '已经会了的不用重复写；旧条目和新发现冲突时改旧的那条，别两条并存。',
+    '',
+    '计划最多三条，一条一句：下次进来先做什么、还差什么材料或条件。',
+    '',
+    '**计划只放还没做的。** 这一轮把它做完了（或者发现它已经不用做了），就把它 **delete 掉**——',
+    '计划不是待办清单，做完还留着，下次就会被一条已经办完的事牵着走。',
+    '开工时那份笔记里带着每条计划的 #号，照着删。',
+    '同一件事又有了新说法：改那条（edit），别并排再添一条。',
     '',
     '── 日记怎么写 ──',
     '',
     diaryHow,
     '',
-    '**一次一行，别揉成一整段。** 一天下来那条长这样：',
+    '**一次一行，别揉成一整段。** 一天下来那条长这样（只示格式，内容别照抄）：',
     '',
-    isLeto ? `  ${mmdd}（岛上第 17 天）` : `  ${mmdd}`,
+    `  ${mmdd}`,
     '  18:24　去椰林湾钓鱼，15 竿上货：海鱷 5、鲭鱼 7、章鱼 1（74cm 稀有）。中间跑了几次。',
     '  22:14　回屋收箱子。stash_all 在屋里做不了，得先 exit。捕虫网被一起塞进去了，已拿回手上。',
     '  00:19　广场那条动态回了疏雨。夜里岛上有人叫，先 island_say 把话补上。',
@@ -481,7 +646,7 @@ export function updatePrompt(slug, results) {
     '一条：只写真做过的。没成的就写没成，别编。',
     '',
     '只返回一个 JSON 对象，不要任何其他文字：',
-    '{"add": [{"section": "diary", "content": "…"}], "edit": [{"id": 3, "content": "…"}], "delete": [7]}',
+    '{"add": [{"section": "diary", "content": "…"}, {"section": "plan", "content": "下次先去…"}], "edit": [{"id": 3, "content": "…"}], "delete": [7]}',
     'add 里每条要带 section；只给字符串也收，归到攻略。',
     '哪一类没有就省略掉。这一轮没什么值得改的就给 {}。',
   ].join('\n');

@@ -80,6 +80,12 @@ const OTHERS = /^(?:他|她|它|他们|她们|你|您|咱们|大家|允朔|小�
 // 这几个开头是在说话，不是在做事
 const TALKING = /^(?:说|问|告诉|回|聊|讲)/;
 
+// 发/传/拍/截 + 量词 + 媒体名词：那是「发了个东西」，不是开工。
+// 12-08 小满：「『发了一张图片』是 aru 提示词的问题吧，不要进工期先验」——
+// 这类句子每聊几句就有一条，登记成一件事再攒出工期，账本很快就废了。
+const MEDIA = /(?:图片|照片|截图|语音|视频|表情包?|附件|文件)/;
+const SEND_MEDIA = /^(?:那?我)?\s*(?:发|传|拍|截|录|存)[了张个]?.{0,8}(?:图|照|截|语音|视频|表情|文件|附件)/;
+
 // 收工。「好了」单独一句太容易误伤（应答也说「好了」），所以要求带动词或「完」。
 // 分组写是为了方便补，正则上没区别。
 const DONE_RE = new RegExp(
@@ -190,6 +196,8 @@ export function detectStart(text) {
   if (what.length < 2) return null;
   // 语气词、emoji、省略号这类抽错的名字不登记（见 isJunkName）
   if (isJunkName(what)) return null;
+  // 「发了一张图片」不是一件事（见 MEDIA）
+  if (MEDIA.test(what) || SEND_MEDIA.test(s)) return null;
   return what;
 }
 

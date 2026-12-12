@@ -34,6 +34,18 @@ import {
   resetProfileAvatar,
 } from './moments-store.js';
 import { getLook, saveLook, resetLook, LOOK_DEFAULTS, LOOK_LABELS, LOOK_RANGE } from './chat-look.js';
+import {
+  getGlass,
+  saveGlass,
+  resetGlass,
+  glassVars,
+  glassVarsInline,
+  GLASS_RANGES,
+  getPageBg,
+  savePageBg,
+  clearPageBg,
+} from './glass-look.js';
+import { saveUserMomentImage } from './my-photo.js';
 import { listPosts } from './moments-posts.js';
 import { formatDateTime } from './wall-time.js';
 import { getTopDrives } from './drives.js';
@@ -458,8 +470,15 @@ const STYLE = `
   .comment-form input { flex: 1; min-width: 0; }
   .empty { color: var(--muted); font-size: 14px; margin: 0 4px; }
   /* 自定义页 */
-  .profile-row { display: flex; align-items: flex-start; gap: 16px; }
+  .profile-row { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
   .profile-fields { flex: 1; min-width: 0; display: grid; gap: 6px; }
+  /* Safari 里 <input> 有固有宽度（按 size 算出来的那两百来像素），
+     grid/flex 的 min-width:auto 会让它不缩 —— 整页就被撑出屏幕右边
+     （12-10 小满 iPhone：输入框右半边直接没了、横线也超出页面）。
+     Chromium 会自己缩，所以只有真机才看得出来。这里一律按容器宽。 */
+  .profile-fields input,
+  .profile-fields select,
+  .profile-fields textarea { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
   .profile-fields label { font-size: 13px; color: var(--muted); }
   .profile-fields input[type="file"] { border: none; padding: 4px 0; background: none; font-size: 14px; max-width: 100%; }
   .hint { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
@@ -468,6 +487,43 @@ const STYLE = `
   button.ghost { background: none; color: var(--accent); box-shadow: inset 0 0 0 1px var(--line); }
   a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* 自定义页 · 玻璃那张卡：七根滑杆 + 一小块能当场看效果的预览 */
+  .glass-card .gl-on { display: flex; align-items: center; gap: 9px; margin: 2px 0 6px;
+    font-size: 13px; color: #4a4a4a; }
+  .glass-card .gl-on input { width: 16px; height: 16px; accent-color: #9a9a9a; }
+  .glass-card .gl-row { display: grid; gap: 1px; margin: 11px 0 0; min-width: 0; }
+  .glass-card .gl-row label { display: flex; align-items: baseline; justify-content: space-between;
+    gap: 8px; font-size: 12.5px; color: #6f6f6f; }
+  .glass-card .gl-row b { font-weight: 500; color: #3f3f3f; font-variant-numeric: tabular-nums; }
+  /* 页面上那条全局 input 规则（白底、描边）会把滑杆也画成一个深色粗条，
+     所以这儿自己画一条：细轨道 + 小圆钮 */
+  .glass-card input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%;
+    height: 22px; margin: 0; padding: 0; border: 0; background: transparent; }
+  .glass-card input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+    background: #e4e4e4; }
+  .glass-card input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px;
+    height: 16px; margin-top: -6px; border-radius: 50%; background: #fdfdfd;
+    border: 1px solid #c6c6c6; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
+  .glass-card input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: #e4e4e4; }
+  .glass-card input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%;
+    background: #fdfdfd; border: 1px solid #c6c6c6; }
+  .gl-preview { display: grid; gap: 9px; margin: 16px 0 2px; padding: 14px 12px;
+    border-radius: 16px; background: #f4f4f4; }
+  .gl-preview .bub { max-width: 80%; padding: 9px 13px; border-radius: 16px; font-size: 13.5px;
+    line-height: 1.6; }
+  .gl-preview .bub.me { justify-self: end; }
+  /* 背景图那张卡：左边一块预览 */
+  .bg-preview { flex: none; width: 96px; height: 96px; border-radius: 14px; overflow: hidden;
+    background: #f2f2f2; display: flex; align-items: center; justify-content: center; }
+  .bg-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .bg-none { font-size: 12px; color: #9a9a9a; }
+  /* 试折射用的一小块：字压在玻璃底下，别的地方没有东西可折，只有这儿看得见 */
+  .gl-demo { position: relative; display: block; min-height: 112px; }
+  .gl-demo-txt { position: absolute; left: 10px; right: 10px; top: 46px; font-size: 15px;
+    line-height: 1.7; color: #1f1f1f; }
+  .gl-demo-glass { position: absolute; inset: 4px 0; width: auto; min-height: 0; margin: 0;
+    padding: 0; border: 0; border-radius: 14px; color: transparent; font-size: 1px; }
 `;
 
 // head 里那一小段给 html 加上 js 标记：有 JavaScript 才显示语音条，不然留着浏览器自带的播放器。
@@ -479,7 +535,7 @@ function layout(title, body, script = '', current = '/moments') {
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>${escapeHtml(title)}</title>
 <script>document.documentElement.className += ' js';${HEAD_SCRIPT}</script>
 <style>${STYLE}${MY_MOMENTS_CSS}${MY_COMMENTS_CSS}${CHROME_CSS}</style>
@@ -610,13 +666,188 @@ function renderLookCard(saved) {
   </section>`;
 }
 
+// ── 玻璃那张卡（12-10 小满：「在 me 页面可以自行修改参数，放自定义里面」）──
+//
+// 滑杆一动就写进 <html> 的 style（全站立刻生效，底栅就在下面，一眼能看见），
+// 同时存一份到 localStorage —— 本机刷新不用等服务器。
+// 点保存才 POST 到库里，别的设备下次开页面由 /moments/glass.json 拉一份。
+//
+// 参数的意思写在提示里：不至于要她猜「折射」和「模糊」差在哪。
+function renderGlassCard(saved) {
+  const v = getGlass();
+  const rows = Object.keys(GLASS_RANGES)
+    .map((key) => {
+      const r = GLASS_RANGES[key];
+      return `<div class="gl-row">
+        <label for="gl-${key}">${r.label}<b data-gl-val="${key}">${v[key]}${r.unit}</b></label>
+        <input id="gl-${key}" type="range" name="${key}" min="${r.min}" max="${r.max}"
+          step="${r.step}" value="${v[key]}" data-gl="${key}" data-unit="${r.unit}" />
+      </div>`;
+    })
+    .join('');
+  return `<section class="card glass-card" id="glass" aria-labelledby="gl-title" style="${glassVarsInline(v)}">
+    <h2 id="gl-title" class="section-title">玻璃</h2>
+    <form method="post" action="/moments/glass" data-glass-form>
+      <label class="gl-on"><input type="checkbox" name="on" value="1"${v.on ? ' checked' : ''} data-gl-on />
+        开玻璃（关掉就回到原来的浅底方框）</label>
+      ${rows}
+      <div class="gl-preview" data-gl-preview>
+        <!-- 这一行不是装饰：玻璃要压在字上才看得出「液化」（折射）。拖「折射强度」
+             的时候，看的就是这行字在玻璃边上被压弯多少。 -->
+        <span class="gl-demo">
+          <span class="gl-demo-txt" aria-hidden="true">把这一行字压在玻璃底下，拖折射就能看见它被折弯</span>
+          <span class="anniv-set gl-demo-glass" aria-hidden="true">玻璃</span>
+        </span>
+        <span class="bub" style="background:#1a1a1a;color:#fdfdfd">我说的话，现在是一块玻璃</span>
+        <span class="bub me" style="background:#f0f0f0;color:#1a1a1a">他说的话也是</span>
+      </div>
+      <p class="hint" data-gl-engine>这台设备：正在看…</p>
+      <p class="hint">滑杆拖一下是全站立刻生效的（这台设备会记住）；点保存才写进服务器，别的设备跟着变。
+        折射＝玻璃边缘把那下面的东西压弯多少；模糊＝玻璃背后糊多少；底色浓度＝它有多不透明（0 就是全透）。
+        开关要保存之后刷新一次才生效。</p>
+      <p class="profile-status" role="status">${saved ? '已保存' : ''}</p>
+      <div class="profile-actions">
+        <button type="submit">保存</button>
+        <button type="submit" name="reset" value="1" class="ghost">恢复默认</button>
+      </div>
+    </form>
+  </section>`;
+}
+
+// 滑杆 → CSS 变量 → localStorage → 重画玻璃。
+// 百分比类在 glass-look.js 里是 0~100 的整数，这里换成 0~1。
+const GLASS_CARD_SCRIPT = `(function () {
+  var form = document.querySelector('[data-glass-form]');
+  if (!form) return;
+  var root = document.documentElement;
+  var KEY = 'vp-lg';
+
+  function collect() {
+    var out = {};
+    var els = form.querySelectorAll('[data-gl]');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var key = el.getAttribute('data-gl');
+      var unit = el.getAttribute('data-unit') || '';
+      var n = Number(el.value);
+      out['--vp-lg-' + key] = unit === '%' ? (n / 100).toFixed(3) : String(n);
+      var b = form.querySelector('[data-gl-val="' + key + '"]');
+      if (b) b.textContent = n + unit;
+    }
+    var on = form.querySelector('[data-gl-on]');
+    out['--vp-lg-on'] = on && on.checked ? '1' : '0';
+    return out;
+  }
+
+  function apply() {
+    var v = collect();
+    for (var k in v) root.style.setProperty(k, v[k]);
+    try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) {}
+    // 玻璃那层是按元素尺寸建好的，参数变了要让它重画一遍
+    if (window.vpGlass && window.vpGlass.repaint) window.vpGlass.repaint();
+  }
+
+  form.addEventListener('input', apply);
+  form.addEventListener('change', apply);
+
+  // 这台设备走到哪条路：有真折射 / 只有磨砂 / 什么都没有。
+  // 效果不对时看这一行，比猜快得多。GLASS_SCRIPT 在 CHROME_SCRIPT 里、比这段晚跑，
+  // 所以等一拍再读它写在 <html> 上的记号。
+  var engineEl = document.querySelector('[data-gl-engine]');
+  if (engineEl) {
+    setTimeout(function () {
+      var engine = (document.documentElement.getAttribute('data-lg-engine') || '').trim();
+      engineEl.textContent = '这台设备：' + ({
+        refract: '支持真折射（Chromium / Edge）—— 边上的字会被压弯',
+        webkit: 'Safari / WebKit：没有真折射，走「磨砂 + 边光」那条路（浏览器的限制）',
+        plain: '浏览器不支持 backdrop-filter：只能上色，糊和折射都没有'
+      }[engine] || '还没跑起来（开玻璃之后刷新一次）');
+    }, 200);
+  }
+})();`;
+
+// ── 背景图那张卡（12-10 小满：「自定义里加一个设置背景图，五个页面都可以用那一个」）──
+//
+// 图存一份在库里（page_bg 表），页面那侧走 --vp-lg-bg 变量铺到 body 上，
+// 所以五个栅目页、二级页全都一样，不用逐页改。
+function renderBgCard(saved) {
+  const url = getPageBg();
+  return `<section class="card" id="bg" aria-labelledby="bg-title">
+    <h2 id="bg-title" class="section-title">背景图</h2>
+    <form method="post" action="/moments/bg" data-bg-form>
+      <div class="profile-row">
+        <span class="bg-preview" data-bg-preview>${
+          url ? `<img src="${escapeHtml(url)}" alt="" />` : '<span class="bg-none">还没有</span>'
+        }</span>
+        <div class="profile-fields">
+          <label for="bg-file">选一张图</label>
+          <input id="bg-file" type="file" accept="image/*" data-bg-file />
+          <input type="hidden" name="image_data" data-bg-data />
+        </div>
+      </div>
+      <p class="hint">整站铺这一张，五个页面都用它。选了图点保存才生效；图会在手机里先缩到长边 1600 再传。
+        有了背景图，玻璃压在上面才有东西可折，效果会比白底明显得多。</p>
+      <p class="profile-status" role="status" data-bg-status>${saved ? '已保存' : ''}</p>
+      <div class="profile-actions">
+        <button type="submit">保存</button>
+        ${url ? '<button type="submit" name="drop" value="1" class="ghost">去掉背景图</button>' : ''}
+      </div>
+    </form>
+  </section>`;
+}
+
+// 选图 → 浏览器里缩到长边 1600 → 塞进 hidden 一起提交
+const BG_SCRIPT = `(function () {
+  var form = document.querySelector('[data-bg-form]');
+  if (!form) return;
+  var MAX = 1600;
+  var file = form.querySelector('[data-bg-file]');
+  var data = form.querySelector('[data-bg-data]');
+  var preview = form.querySelector('[data-bg-preview]');
+  var status = form.querySelector('[data-bg-status]');
+  if (!file || !data) return;
+  file.addEventListener('change', function () {
+    var f = file.files && file.files[0];
+    data.value = '';
+    if (!f) return;
+    var url = URL.createObjectURL(f);
+    var img = new Image();
+    img.onload = function () {
+      var w = img.naturalWidth, h = img.naturalHeight;
+      var k = Math.min(1, MAX / Math.max(w, h));
+      var c = document.createElement('canvas');
+      c.width = Math.round(w * k);
+      c.height = Math.round(h * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      data.value = c.toDataURL('image/jpeg', 0.86);
+      URL.revokeObjectURL(url);
+      if (preview) {
+        preview.innerHTML = '';
+        var el = new Image();
+        el.src = data.value;
+        el.alt = '';
+        preview.appendChild(el);
+      }
+      if (status) status.textContent = '选好了，点保存才生效';
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      file.value = '';
+      if (status) status.textContent = '这张图读不了，换一张试试';
+    };
+    img.src = url;
+  });
+})();`;
+
 function renderProfilePage(saved) {
   return layout(
     '自定义 · 晨暮星',
     `<header class="hero hero-sm"><h1 class="title title-sm">自定义</h1></header>
     ${PROFILE_WHO.map((w) => renderProfileCard(w, saved === w)).join('')}
-    ${renderLookCard(saved === 'look')}`,
-    AVATAR_SCRIPT,
+    ${renderBgCard(saved === 'bg')}
+    ${renderLookCard(saved === 'look')}
+    ${renderGlassCard(saved === 'glass')}`,
+    AVATAR_SCRIPT + BG_SCRIPT + GLASS_CARD_SCRIPT,
     '/moments/profile'
   );
 }
@@ -697,9 +928,68 @@ export function registerMomentRoutes(app, { requireBasicAuth, requireApiKey }) {
   });
 
   app.get('/moments/profile', requireBasicAuth, (req, res) => {
-    const allow = [...PROFILE_WHO, 'look'];
+    const allow = [...PROFILE_WHO, 'look', 'glass', 'bg'];
     const saved = allow.includes(req.query.saved) ? req.query.saved : null;
     res.send(renderProfilePage(saved));
+  });
+
+  // 整站背景图：存一张 /media/images/… 的路径，页面那头当 --vp-lg-bg 用
+  app.post('/moments/bg', requireBasicAuth, (req, res) => {
+    const back = '/moments/profile?saved=bg#bg';
+    if (!sameOrigin(req)) return res.status(403).send(errorPage('请求来源不对', back));
+    try {
+      if (req.body?.drop) {
+        const r = clearPageBg();
+        if (r.error) return res.status(500).send(errorPage(r.error, back));
+      } else {
+        const raw = String(req.body?.image_data ?? '').trim();
+        if (raw) {
+          const up = saveUserMomentImage(raw);
+          if (up.error) return res.status(400).send(errorPage(up.error, back));
+          const r = savePageBg(up.url);
+          if (r.error) return res.status(400).send(errorPage(r.error, back));
+        }
+      }
+    } catch (err) {
+      console.error('moments bg: 保存失败', err);
+      return res.status(500).send(errorPage('保存失败了，看一下 vesper 的日志。', back));
+    }
+    res.redirect(303, back);
+  });
+
+  // 玻璃那套参数，给 liquid-glass.js 在别的设备上拉一份。
+  // 本机自己改的那份在 localStorage 里，走不到这儿。
+  app.get('/moments/glass.json', requireBasicAuth, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      res.json(glassVars());
+    } catch (err) {
+      console.error('moments glass.json: 读不到', err.message);
+      res.json({});
+    }
+  });
+
+  app.post('/moments/glass', requireBasicAuth, (req, res) => {
+    const back = '/moments/profile?saved=glass#glass';
+    if (!sameOrigin(req)) return res.status(403).send(errorPage('请求来源不对', back));
+    try {
+      if (req.body && req.body.reset) {
+        const r = resetGlass();
+        if (r.error) return res.status(500).send(errorPage(r.error, back));
+      } else {
+        // 勾掉了「开玻璃」表单里就没有 on 这个字段 —— 那就是关
+        const patch = { on: req.body && req.body.on ? 1 : 0 };
+        for (const k of Object.keys(GLASS_RANGES)) {
+          if (req.body && req.body[k] !== undefined) patch[k] = req.body[k];
+        }
+        const r = saveGlass(patch);
+        if (r.error) return res.status(400).send(errorPage(r.error, back));
+      }
+    } catch (err) {
+      console.error('moments glass: 保存失败', err);
+      return res.status(500).send(errorPage('保存失败了，看一下 vesper 的日志。', back));
+    }
+    res.redirect(303, back);
   });
 
   app.post('/moments/look', requireBasicAuth, (req, res) => {

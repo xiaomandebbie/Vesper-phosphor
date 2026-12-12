@@ -444,14 +444,33 @@ export function dueDoings(now = Date.now()) {
 }
 
 // 挂太久没收工的默默划掉。你大概只是忘了说，不该被追一辈子。
+//
+// 12-08：原来一律 18 小时才划掉，于是「没明说结束」的事会一直挂着，
+// 他还按那件事的工期等。现在按每条自己的估值算：
+//   有估值 → 估值的两倍再加一小时（洗头估 40 分钟 → 2 小时 20 分就收）
+//   没估值 → 6 小时
+// 两头都夹住：最少 2 小时（别刚做完就被划掉），最多 12 小时。
+const STALE_HARD_MS = 12 * 60 * 60 * 1000;
+const STALE_MIN_MS = 2 * 60 * 60 * 1000;
+const STALE_NO_ESTIMATE_MS = 6 * 60 * 60 * 1000;
+
+function staleAfter(row) {
+  const est = Number(row?.estimate_ms) || 0;
+  if (!est) return STALE_NO_ESTIMATE_MS;
+  return Math.min(STALE_HARD_MS, Math.max(STALE_MIN_MS, est * 2 + 60 * 60 * 1000));
+}
+
 export function sweepStale(now = Date.now()) {
-  const rows = stmt("SELECT id, what FROM doing WHERE status = 'active' AND started_at < ?").all(now - STALE_MS);
-  for (const r of rows) {
+  const rows = stmt(
+    "SELECT id, what, started_at, estimate_ms FROM doing WHERE status = 'active'"
+  ).all();
+  const stale = rows.filter((r) => now - Number(r.started_at) > staleAfter(r));
+  for (const r of stale) {
     stmt("UPDATE doing SET status = 'stale', closed_at = ? WHERE id = ?").run(now, r.id);
     cancelCheck(r.what);
-    console.log(`doing: 「${r.what}」挂太久了，不再问`);
+    console.log(`doing: 「${r.what}」挂太久了（超过 ${Math.round(staleAfter(r) / 3600000)} 小时），不再问`);
   }
-  return rows.length;
+  return stale.length;
 }
 
 // ---------- 听你说话 ----------

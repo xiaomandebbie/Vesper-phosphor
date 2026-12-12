@@ -32,6 +32,7 @@ import {
 } from './memory-store.js';
 import { semanticRecall } from './memory-vectors.js';
 import db from './state.js';
+import { mcpPromptLines, findMcpTool, runMcpTool } from './mcp-tools.js';
 
 const USER_NAME = process.env.USER_DISPLAY_NAME || 'user';
 
@@ -76,9 +77,15 @@ export const TOOLS = {
       }
 
       // 语义那层（没配好或没开就是空的，不报错）
+      // 命中原话时把「哪天、谁说的」一起给——他要的是原文，不是一句摘要
       try {
-        for (const h of await semanticRecall(q, 6, 0.3)) {
-          lines.push(`【意思接近 ${h.score.toFixed(2)}】${clip(h.text, 120)}`);
+        for (const h of await semanticRecall(q, 8, 0.3)) {
+          if (h.kind === 'chat' && h.meta) {
+            const d = h.meta.t ? new Date(h.meta.t).toISOString().slice(0, 10) : '';
+            lines.push(`【原话 ${d} ${h.meta.s || ''}】${clip(h.text, 160)}`);
+          } else {
+            lines.push(`【意思接近 ${h.score.toFixed(2)}】${clip(h.text, 120)}`);
+          }
         }
       } catch (err) {
         console.error('tool: 语义搜失败', err.message);
@@ -231,6 +238,48 @@ export const TOOLS = {
 // ── 给他看的说明 ──
 //
 // 摆在 system 里。写清格式，否则他会自己编一个——图里那次就是。
+
+// ── 「下轮不发给模型」 ──
+//
+// 工具返回有时候太长（一次搜 8 条原话几千字），发回去又贵又没用。
+// 她可以在面板上把某个工具关掉：以后这个工具的返回只在我们这边留档，
+// 不拼进上下文。
+db.exec(`
+CREATE TABLE IF NOT EXISTS tool_omit (
+  name TEXT PRIMARY KEY,
+  omitted INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+`);
+
+export function isToolOmitted(name) {
+  try {
+    const row = db.prepare('SELECT omitted FROM tool_omit WHERE name = ?').get(String(name));
+    return Boolean(row && Number(row.omitted) === 1);
+  } catch {
+    return false;
+  }
+}
+
+export function setToolOmitted(name, omitted) {
+  try {
+    db.prepare(
+      'INSERT INTO tool_omit (name, omitted, updated_at) VALUES (?, ?, ?)' +
+        ' ON CONFLICT(name) DO UPDATE SET omitted = excluded.omitted, updated_at = excluded.updated_at'
+    ).run(String(name), omitted ? 1 : 0, Date.now());
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+export function listOmitted() {
+  try {
+    return db.prepare('SELECT name FROM tool_omit WHERE omitted = 1').all().map((r) => r.name);
+  } catch {
+    return [];
+  }
+}
 export function toolPrompt() {
   const lines = Object.entries(TOOLS).map(([name, t]) => {
     const args = Object.entries(t.args).map(([k, v]) => `    <parameter name="${k}">${v}</parameter>`);
@@ -243,11 +292,26 @@ export function toolPrompt() {
 ${lines.join('\n\n')}
 
 几件要紧的：
+· 想翻旧聊天就 breath_search：它同时搜「条目 / 资料 / 信息卡 / 日记 / 以前的全部原话」。
+  整个 conversation_log 和归档都在里面（两年多的原话），不是只有最近几天。
+· 一次搜不到就换个词再搜——用她当时可能说的说法，别用你现在的说法。
+· recall_day 是"按天翻"，知道大概是哪天时用它最准。
 · 标签外面不要再解释你要干什么，她看得到你在查。
-· 搜不到就换个说法再搜，或者直接问她——别编一个答案。
+· 搜不到就直说搜不到，或者问她——别编一个答案。
 · 聊到值得长期记住的事，自己用 remember 或 write_card 存下来，不用问她。
-· 不确定她指的是哪一天、哪件事，先 breath_search 一下再回。
+${mcpBlock()}
 </your_hands>`;
+}
+
+// MCP 那段是动态的（服务器连上才知道有哪些工具），单独拼。
+function mcpBlock() {
+  const lines = mcpPromptLines();
+  if (!lines) return '';
+  return [
+    '',
+    '· 这些是外面的工具（MCP）。要用就照上面同样的写法，名字照抄，别改：',
+    lines,
+  ].join('\n');
 }
 
 // ── 解他写的标签 ──
@@ -258,10 +322,23 @@ const TAG = /<aru-tool\s+name\s*=\s*["']?([\w-]+)["']?\s*>([\s\S]*?)<\/aru-tool\
 const PARAM = /<parameter\s+name\s*=\s*["']?([\w-]+)["']?\s*>([\s\S]*?)<\/parameter\s*>/gi;
 
 export function parseCall(text) {
-  const m = TAG.exec(String(text ?? ''));
-  if (!m) return null;
+  const src = String(text ?? '');
+  const m = TAG.exec(src);
+  if (!m) {
+    // 标签没写完（模型被截断、只吐了一半）也认一次：
+    // 见到 <aru-tool name="x"> 就把后面的参数尽量解出来，别把它当普通文字显示出去。
+    const open = /<aru-tool\s+name\s*=\s*["']?([\w-]+)["']?\s*>([\s\S]*)$/i.exec(src);
+    if (!open) return null;
+    const nm = open[1];
+    if (!TOOLS[nm] && !findMcpTool(nm)) return { name: nm, args: {}, unknown: true, raw: open[0] };
+    const a = {};
+    let q;
+    PARAM.lastIndex = 0;
+    while ((q = PARAM.exec(open[2])) !== null) a[q[1]] = q[2].trim();
+    return { name: nm, args: a, raw: open[0], partial: true };
+  }
   const name = m[1];
-  if (!TOOLS[name]) return { name, args: {}, unknown: true, raw: m[0] };
+  if (!TOOLS[name] && !findMcpTool(name)) return { name, args: {}, unknown: true, raw: m[0] };
   const args = {};
   let p;
   PARAM.lastIndex = 0;
@@ -271,11 +348,25 @@ export function parseCall(text) {
 
 // 正文里把标签抽掉——气泡里不应该出现 XML
 export function stripCall(text) {
-  return String(text ?? '').replace(TAG, '').trim();
+  return String(text ?? '')
+    .replace(TAG, '')
+    // 没写完的标签：从 <aru-tool 一直切到结尾
+    .replace(/<aru-tool[\s\S]*$/i, '')
+    .replace(/<\/?aru-tool[^>]*>/gi, '')
+    .trim();
 }
 
 export async function runTool(call) {
   if (!call) return null;
+  // MCP 工具：名字是 mcp__服务器__工具（12-09 小满：连接 MCP）
+  if (String(call.name || '').startsWith('mcp__')) {
+    try {
+      return await runMcpTool(call.name, call.args || {});
+    } catch (err) {
+      console.error(`mcp: ${call.name} 挂了`, err.message);
+      return `调用 ${call.name} 出错：${err.message}`;
+    }
+  }
   if (call.unknown) {
     return `没有 ${call.name} 这个工具。能用的：${Object.keys(TOOLS).join('、')}`;
   }

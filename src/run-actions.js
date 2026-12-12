@@ -32,10 +32,13 @@ export function registerContinuers(list) {
   continuers = Array.isArray(list) ? list.filter((f) => typeof f === 'function') : [];
 }
 
-async function runContinuers(decision, result, messages, selfNote) {
+// results 是这一轮的总账（runActions 里那个数组）。续步自己走出来的那几步
+// 要往里塞——收工写笔记时 trace 才看得见它们。以前不塞，被 Leto 叫醒的那轮
+// 日记里就只剩「看了一眼公告」，接着回的那几句话一句都进不去。
+async function runContinuers(decision, result, messages, selfNote, results) {
   for (const fn of continuers) {
     try {
-      await fn(decision, result, messages, selfNote);
+      await fn(decision, result, messages, selfNote, results);
     } catch (err) {
       console.error(`run-actions: ${fn.name || '续步'} 出错（不影响其他）`, err.message);
     }
@@ -175,6 +178,55 @@ function fallbackLetoItem(inv) {
   };
 }
 
+// ── 锈潮叫醒（2026-12-11）──
+//
+// 小满：「别人私信他，或者小群聊有消息，或者世界频道叫了他的名字都会唤醒他。
+// 他唤醒只能调用锈潮，行动和次数不受限制。」
+//
+// note 由 xiuchao-wake.js 写，一定以 [锈潮 起头。和 Leto 那道闸同一个做法：
+// 认出来源之后硬筛，只留 server 是 xiuchao 的；筛掉的不进账、不扣额度。
+//
+// 和 Leto 不一样的地方只有「次数」：那边一轮最多走十五步、每级最多一件，
+// 这边她明确说了不受限制——所以不经过 pickActions，全部放行。
+function isXiuchaoWake(selfNote) {
+  return /^\s*\[锈潮/.test(String(selfNote ?? ''));
+}
+
+function isXiuchaoItem(item) {
+  const a = String(item?.action ?? '').trim();
+  if (a !== 'mcp_call') return false;
+  try {
+    const raw = typeof item.action_detail === 'string'
+      ? item.action_detail
+      : JSON.stringify(item.action_detail ?? '');
+    const j = JSON.parse(raw);
+    return String(j?.server ?? '').trim().toLowerCase() === 'xiuchao';
+  } catch {
+    return false;
+  }
+}
+
+// 被叫醒却一件锈潮的事都没选——从 note 里认出该先看哪一条，替他点开。
+// note 里的 JSON 是 xiuchao-wake.js 用 JSON.stringify 原样写的，键的顺序固定。
+function fallbackXiuchaoItem(selfNote) {
+  const note = String(selfNote ?? '');
+  const mcp = (args) => ({
+    action: 'mcp_call',
+    action_detail: JSON.stringify({ server: 'xiuchao', tool: 'jichat', args }),
+    tier: 2,
+  });
+
+  let m = /"动作":"看私聊","谁":"([^"]+)"/.exec(note);
+  if (m) return mcp({ 动作: '看私聊', 谁: m[1] });
+
+  m = /"动作":"看群聊","群":"([^"]+)"/.exec(note);
+  if (m) return mcp({ 动作: '看群聊', 群: m[1] });
+
+  if (/"动作":"看世界频道"/.test(note)) return mcp({ 动作: '看世界频道' });
+
+  return mcp({ 动作: '看群通知' });
+}
+
 export async function runActions(decision, messages, { kind = 'non_precise', selfNote = null } = {}) {
   // 只给了单个 action 的老形状也认：模型有时候不写 actions 数组
   const list =
@@ -193,6 +245,8 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
   const letoWake = isLetoWake(selfNote);
 
   const galateaWake = isGalateaWake(selfNote);
+
+  const xiuchaoWake = isXiuchaoWake(selfNote);
 
   // Leto 那一轮先过这道，摆在 pickActions 之前：筛掉的不进账、不扣额度。
   let gated = cleaned;
@@ -271,6 +325,26 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
     }
   }
 
+  // ── 锈潮叫醒的那一轮：只放行锈潮的事，件数不限 ──
+  //
+  // 和上面两道同一个位置、同一个做法。不同的是这里不数件数：
+  // 那边等着的一封封都是没读的信，而她说这一轮「行动和次数不受限制」。
+  if (xiuchaoWake) {
+    const keep = cleaned.filter(isXiuchaoItem);
+    for (const item of cleaned) {
+      if (!keep.includes(item)) {
+        console.log(`[${kind}] 没做：${item?.action}——这次是锈潮叫醒的，先把那边的事结掉`);
+      }
+    }
+    if (keep.length) {
+      gated = keep;
+    } else {
+      const fb = fallbackXiuchaoItem(selfNote);
+      console.warn(`[${kind}] 被锈潮叫醒却一件锈潮的事都没选，替他先调 ${fb.action_detail}`);
+      gated = [fb];
+    }
+  }
+
   // ── 私聊里引全了人的原话时，「看一眼」不该是选项 ──
   //
   // 2026-12-01 22:35：note 里她的原话、工具名、参数一样不缺，他还是先点 notices，
@@ -320,6 +394,10 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
   } else if (letoWake) {
     allowed = gated.map((item) => ({ ...item, tier: 2 }));
     dropped = [];
+  } else if (xiuchaoWake) {
+    // 件数不限，但档位照 2 级记：日志和「上次是几天前」那几行还按它算。
+    allowed = gated.map((item) => ({ ...item, tier: 2 }));
+    dropped = [];
   } else {
     const picked = pickActions(gated);
     allowed = picked.allowed;
@@ -335,7 +413,7 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
   // bookForActions 靠 tier2KindOf 认是哪个游戏，而被 Leto 叫醒走的是 isLetoWake
   // 那条闸、不经过 2 级分级——所以那轮它返回 null，笔记既不读也不写。
   // 被叫醒时直接认 leto 这本。
-  const noteBook = letoWake ? "leto" : bookForActions(allowed);
+  const noteBook = letoWake ? "leto" : xiuchaoWake ? "xiuchao" : bookForActions(allowed);
   if (noteBook) messages = openNote(noteBook, messages);
 
   const results = [];
@@ -397,7 +475,7 @@ export async function runActions(decision, messages, { kind = 'non_precise', sel
       }
     }
 
-    await runContinuers(one, result, messages, selfNote);
+    await runContinuers(one, result, messages, selfNote, results);
     results.push({ action: item.action, action_detail: item.action_detail, result });
   }
 

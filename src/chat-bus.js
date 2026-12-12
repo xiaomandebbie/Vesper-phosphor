@@ -37,11 +37,12 @@
 //   { type: 'reply_delta', stream_id, done, final_text }
 
 import fs from 'node:fs';
-import { getRecentConversation } from './state.js';
+import path from 'node:path';
+import { getRecentConversation, addConversationMessage } from './state.js';
 import { listWindows, listWindowMessages } from './chat-windows.js';
 import { formatDateTime } from './wall-time.js';
 import { buildMessages as buildWithMemory } from './memory-inject.js';
-import { toolPrompt, parseCall, stripCall, runTool, callLabel } from './memory-tools.js';
+import { toolPrompt, parseCall, stripCall, runTool, callLabel, isToolOmitted } from './memory-tools.js';
 import { saveTrace } from './chat-trace.js';
 
 const GATEWAY = String(process.env.VESPER_GATEWAY_URL || 'http://127.0.0.1:3002').replace(/\/+$/, '');
@@ -220,13 +221,38 @@ async function once(messages, streamId, key) {
 // ── 问上游（带工具循环）──
 //
 // 正文落库是网关干的，所以这边不再写一遗。
+// 她发的图：把 /chat/uploads/xxx 换成真图片片段（data URL）。
+// 只改最后一句话——前面都是固定前缀，不能动。
+function attachImages(messages) {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user' || typeof last.content !== 'string') return;
+  const text = last.content;
+  const paths = [...text.matchAll(/\/chat\/uploads\/[\w.-]+/g)].map((m) => m[0]);
+  if (!paths.length) return;
+  const parts = [];
+  const rest = text.replace(/!\[\]\(\/chat\/uploads\/[\w.-]+\)/g, '').replace(/\/chat\/uploads\/[\w.-]+/g, '').trim();
+  if (rest) parts.push({ type: 'text', text: rest });
+  for (const rel of paths) {
+    const file = path.join(process.cwd(), 'data', 'uploads', path.basename(rel));
+    try {
+      const buf = fs.readFileSync(file);
+      const ext = (path.extname(file) || '.jpg').slice(1).toLowerCase();
+      const mime =
+        ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+      parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${buf.toString('base64')}` } });
+    } catch (err) {
+      console.error('chat: 读图失败', file, err.message);
+    }
+  }
+  if (parts.length) last.content = parts;
+}
 export async function askUpstream(text, { streamId = String(Date.now()) } = {}) {
   const key = gatewayKey();
   if (!key) return { ok: false, error: '读不到 GATEWAY_API_KEY' };
 
   let messages;
   try {
-    messages = buildWithMemory({ history: history(), text, fallbackSystem: persona() });
+    messages = await buildWithMemory({ history: history(), text, fallbackSystem: persona() });
     // 工具说明摆在最后一句话前面——和召回一个位置，不破坏前面的缓存
     const last = messages.pop();
     messages.push({ role: 'system', content: toolPrompt() }, last);
@@ -250,10 +276,14 @@ export async function askUpstream(text, { streamId = String(Date.now()) } = {}) 
   })();
   const usedTools = [];
 
+  // 她发了图就转成图片片段（模型那边要支持视觉，不然当文字处理）
+  try { attachImages(messages); } catch (e) { console.error('chat: 附图失败', e.message); }
+
   emit({ type: 'typing', active: true });
 
   let finalText = '';
   let lastReasoning = '';
+  let fallbackUsed = false;
 
   try {
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
@@ -268,30 +298,74 @@ export async function askUpstream(text, { streamId = String(Date.now()) } = {}) 
         break;
       }
 
-      // 最后一轮还要调工具：停下，把已经说的那部分给她
+      // 最后一轮还要调工具：不再执行，改成「拿已有结果收尾」再问一次。
+      // 12-09：原来这里是直接回一句「这个我得再查一下，稍等」——那句话不落库，
+      // 刷新就没了，看着像卡在中途。
       if (hop === MAX_HOPS) {
-        console.warn(`chat: 工具转了 ${MAX_HOPS} 轮还要接着查，停了`);
-        finalText = spoken || '这个我得再查一下，稍等。';
+        console.warn(`chat: 工具已经转过 ${MAX_HOPS} 轮，收尾`);
+        if (String(r.text || '').trim()) messages.push({ role: 'assistant', content: r.text });
+        messages.push({
+          role: 'system',
+          content:
+            '工具次数用完了。用上面已经查到的内容直接回答，不要再写 <aru-tool> 标签。' +
+            '查不到的就直说查不到。',
+        });
+        try {
+          const fin = await once(messages, streamId, key);
+          if (fin.reasoning) lastReasoning = fin.reasoning;
+          finalText = (stripCall(fin.text) || '').trim();
+        } catch (err) {
+          console.error('chat: 收尾那轮失败', err.message);
+        }
+        if (!finalText) finalText = (stripCall(r.text) || '').trim();
+        if (!finalText) { finalText = '这个我得再查一下，稍等。'; fallbackUsed = true; }
         break;
       }
 
+      const t0 = Date.now();
       const out = await runTool(call);
+      const ms = Date.now() - t0;
+      const ok = !/没跑成|没有 .* 这个工具/.test(String(out ?? ''));
+      // 结果摘要：给面板上一眼能扫的那行（"找到 8 条""没有找到"）
+      const summary = (() => {
+        const s = String(out ?? '');
+        const hit = /找到\s*(\d+)\s*条/.exec(s);
+        if (hit) return `找到 ${hit[1]} 条`;
+        if (/没找到|没有/.test(s.slice(0, 40))) return '没有找到';
+        return s.split('\n')[0].slice(0, 40);
+      })();
       emit({
         type: 'tool',
         id: `${streamId}-${hop}`,
+        name: call.name,
+        args: call.args || {},
+        ms,
+        ok,
+        summary,
         label: callLabel(call),
         detail: out,
       });
       console.log(`chat: 他用了 ${call.name}`);
-      usedTools.push({ label: callLabel(call), detail: out });
+      usedTools.push({
+        name: call.name,
+        args: call.args || {},
+        summary,
+        ok,
+        ms,
+        label: callLabel(call),
+        detail: out,
+      });
 
       // 把这一轮的输出和工具结果接回去。
       // 工具结果用 system：role='tool' 会被 message-repair 修掉，
       // role='user' 会被网关当成小满说的话记进库。
       messages.push({ role: 'assistant', content: r.text });
+      // 她在面板上把这个工具关掉了：结果只留档，不拼进上下文（省钱，也省得挤）
       messages.push({
         role: 'system',
-        content: `<tool_result name="${call.name}">\n${out}\n</tool_result>`,
+        content: isToolOmitted(call.name)
+          ? `<tool_result name="${call.name}">（她把 ${call.name} 的返回设成了「下轮不发给模型」，这里没有内容）</tool_result>`
+          : `<tool_result name="${call.name}">\n${out}\n</tool_result>`,
       });
     }
   } catch (err) {
@@ -309,7 +383,24 @@ export async function askUpstream(text, { streamId = String(Date.now()) } = {}) 
     console.error('chat: 痕迹没存下', err.message);
   }
 
-  emit({ type: 'reply_delta', stream_id: streamId, done: true, final_text: done });
+  // 兜底那句话不是上游说的，网关不会记，这边自己落一笔——不然刷新就没了
+  if (fallbackUsed && done) {
+    try {
+      addConversationMessage(AI_NAME, done, 'aru');
+    } catch (err) {
+      console.error('chat: 兜底那句没落库', err.message);
+    }
+  }
+
+  emit({
+    type: 'reply_delta',
+    stream_id: streamId,
+    done: true,
+    final_text: done,
+    reasoning: lastReasoning,
+    recalled: recalledText,
+    tools: usedTools,
+  });
   emit({ type: 'typing', active: false });
 
   if (!done) {

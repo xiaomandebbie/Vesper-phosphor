@@ -22,9 +22,17 @@ const LEDGER_PATH =
 const SAID_PATH =
   process.env.LETO_SAID_LEDGER || path.join(process.cwd(), 'data', 'leto-said-ledger.json');
 
-// 回复过的那条评论 7 天内不再回；顶楼评论按 30 分钟算。
+// 回复过的那条评论 7 天内不再回；顶楼评论原来只算 30 分钟——
+// 12-10 小满：「leto 唤醒总是会回复同一条动态」。
+// 查账本：7 天里他成功的评论只有一条动态（mmt_01M8BP8…），却评论了 6 次，
+// 因为每次唤醒都隔了一小时以上，30 分钟这道闸早就过了。
+// 顶楼改成 24 小时（.env 的 LETO_TOPLEVEL_TTL_HOURS 可改），同一条动态一天最多留一条新评论；
+// 要接别人某条评论的话走 reply_to_comment_id，那条仍然是 7 天。
 const REPLY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const TOPLEVEL_TTL_MS = 30 * 60 * 1000;
+const TOPLEVEL_TTL_MS = (() => {
+  const n = Number(String(process.env.LETO_TOPLEVEL_TTL_HOURS ?? '').trim());
+  return (Number.isFinite(n) && n > 0 ? n : 24) * 60 * 60 * 1000;
+})();
 
 // 同一句话多久之内算重复。.env 的 LETO_REPEAT_TTL_MINUTES 可改，不填 45 分钟。
 const SAY_TTL_MS = (() => {
@@ -198,7 +206,10 @@ export function prepareLetoComment(tool, args) {
       if (typeof ts === 'number' && Date.now() - ts < ttl) {
         const reason = isReply
           ? `这条评论 ${when(ts)} 你已经回过了（${fixed.reply_to_comment_id}），这次没发出去。`
-          : `这条动态 ${when(ts)} 你已经评论过一条了，这次没发出去。要接某个人的话，把 reply_to_comment_id 填成他那条评论的编号。`;
+          : `这条动态 ${when(ts)} 你已经评论过一条了，这次没发出去。` +
+            '朋友圈里还有别的动态，去看别人发的、或者回别人的评论（reply_to_comment_id 填他那条评论的编号）；' +
+            '同一条动态一天留一条就够了。';
+        console.log(`leto-comment-guard: 拦下重复评论 ${key}（上次 ${when(ts)}）`);
         return { args: fixed, blocked: true, reason };
       }
     }
@@ -239,6 +250,8 @@ export function recordLetoComment(tool, args, result) {
       }
       kept[key] = now;
       writeJson(LEDGER_PATH, kept);
+      // 记一行：下次说「又回同一条」时，日志里能直接看出是哪条动态
+      console.log(`leto-comment-guard: 记下评论 ${key}`);
     }
   }
 

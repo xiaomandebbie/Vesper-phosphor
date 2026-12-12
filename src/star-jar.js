@@ -497,7 +497,7 @@ function renderStarJarPage() {
 <html lang="zh">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>星星罐 · 晨暮星</title>
 <script>document.documentElement.className += ' js';${HEAD_SCRIPT}</script>
 <style>${STYLE}${CHROME_CSS}</style>

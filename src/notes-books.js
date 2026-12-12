@@ -44,7 +44,8 @@ export function isBookEnabled(slug) {
   return read().includes(String(slug));
 }
 
-// 记忆页上那张卡：四行，一本一行。勾着的是开着的。
+// 设置页（/me）上那张卡：四行，一本一行。勾着的是开着的。
+// 12-09 小满：从记忆页挪到设置页——这是"开关"，不是"记忆内容"。
 export function notesBooksCard() {
   const on = read();
   const rows = NOTES_BOOKS.map((b) => {
@@ -78,6 +79,6 @@ export function registerNotesBookRoutes(app, { requireBasicAuth } = {}) {
     );
     write(picked);
     console.log(`notes-books: 现在开着 ${picked.length ? picked.join('、') : '（一本都没开）'}`);
-    res.redirect(303, '/memories');
+    res.redirect(303, '/notes');
   });
 }

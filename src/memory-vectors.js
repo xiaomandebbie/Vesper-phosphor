@@ -47,6 +47,49 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
 CREATE INDEX IF NOT EXISTS idx_mv_kind ON memory_vectors (kind);
 `);
 
+// 12-09：给「原话」这一类加一列 meta（窗口名、说话人、时间）。
+// 老库没有这一列就补上；已经有了会抛错，接住就行。
+try {
+  db.exec('ALTER TABLE memory_vectors ADD COLUMN meta TEXT');
+} catch {}
+
+// 12-09：召回反馈。她点「不相关/少提/已过时」，那条以后就不该再冒出来；
+// 点「有用」，分数抬一点。ref 取正文前 60 字，不依赖 id——面板上拿到的是什么就记什么。
+db.exec(`
+CREATE TABLE IF NOT EXISTS memory_feedback (
+  ref TEXT PRIMARY KEY,
+  action TEXT NOT NULL,
+  text TEXT,
+  created_at INTEGER NOT NULL
+);
+`);
+
+const feedbackRef = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+export function recordFeedback(text, action) {
+  const ref = feedbackRef(text);
+  if (!ref) return { ok: false, error: 'empty' };
+  const ok = ['useful', 'irrelevant', 'less', 'outdated'].includes(action);
+  if (!ok) return { ok: false, error: 'bad action' };
+  try {
+    stmt(
+      'INSERT INTO memory_feedback (ref, action, text, created_at) VALUES (?, ?, ?, ?)' +
+        ' ON CONFLICT(ref) DO UPDATE SET action = excluded.action, text = excluded.text, created_at = excluded.created_at'
+    ).run(ref, action, String(text ?? '').slice(0, 400), Date.now());
+    return { ok: true, ref, action };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+function feedbackMap() {
+  const out = new Map();
+  try {
+    for (const r of stmt('SELECT ref, action FROM memory_feedback').all()) out.set(r.ref, r.action);
+  } catch {}
+  return out;
+}
+
 const cache = new Map();
 function stmt(sql) {
   let s = cache.get(sql);
@@ -97,6 +140,45 @@ function collect() {
     (r) => `${r.subject}\n${String(r.synopsis || '').slice(0, 1200)}`);
   take('SELECT id, day, title, content FROM memory_journal', 'journal',
     (r) => `${r.day} ${r.title || ''}\n${String(r.content || '').slice(0, 1200)}`);
+
+  // ── 聊天的原话 ──
+  //
+  // 12-09 小满：「召回记忆要做向量索引吧」，她要的就是 Aru 那个大脑的样子：
+  // 点开是一条一条原话，带窗口名、谁说的、排序权重和日期。
+  // 所以这里把对话也编进索引——活的日志全要，归档只取最近一段（老的以后要再补）。
+  const CHAT_LIMIT = (() => {
+    const n = Number(String(process.env.VECTOR_CHAT_LIMIT ?? '').trim());
+    return Number.isInteger(n) && n > 0 ? n : 8000;
+  })();
+  // id 要带表前缀：conversation_log 和 conversation_archive 各自自增，
+  // 两边的 id 会撞（1、2、3… 都在），ref 一撞就永远「待更新」，索引卡住不涨。
+  const takeChat = (rows, prefix) => {
+    for (const r of rows) {
+      const body = String(r.content ?? '').trim();
+      if (!body) continue;
+      const meta = JSON.stringify({
+        w: String(r.source ?? ''),       // 哪个窗口
+        s: String(r.speaker ?? ''),      // 谁说的
+        t: Number(r.ts) || 0,            // 什么时候
+      });
+      out.push({ kind: 'chat', id: `${prefix}-${r.id}`, text: body.slice(0, 2000), meta });
+    }
+  };
+  try {
+    takeChat(stmt('SELECT id, ts, speaker, source, content FROM conversation_log').all(), 'log');
+  } catch (err) {
+    console.error('vec: 读不到 conversation_log', err.message);
+  }
+  try {
+    takeChat(
+      stmt(
+        'SELECT id, ts, speaker, source, content FROM conversation_archive ORDER BY ts DESC LIMIT ?'
+      ).all(CHAT_LIMIT),
+      'arc'
+    );
+  } catch (err) {
+    console.error('vec: 读不到 conversation_archive', err.message);
+  }
 
   return out;
 }
@@ -224,17 +306,17 @@ export async function runBatch(size = 24) {
   const vecs = await embed(batch.map((b) => b.text));
 
   const put = stmt(
-    'INSERT INTO memory_vectors (ref, kind, ref_id, text, fingerprint, dim, vec, updated_at)' +
-      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)' +
+    'INSERT INTO memory_vectors (ref, kind, ref_id, text, fingerprint, dim, vec, updated_at, meta)' +
+      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)' +
       ' ON CONFLICT(ref) DO UPDATE SET text = excluded.text, fingerprint = excluded.fingerprint,' +
-      ' dim = excluded.dim, vec = excluded.vec, updated_at = excluded.updated_at'
+      ' dim = excluded.dim, vec = excluded.vec, updated_at = excluded.updated_at, meta = excluded.meta'
   );
   const now = Date.now();
   db.transaction(() => {
     for (let i = 0; i < batch.length; i++) {
       const b = batch[i];
       const v = vecs[i];
-      put.run(b.ref, b.kind, b.id, b.text, fingerprint(b.text), v.length, pack(v), now);
+      put.run(b.ref, b.kind, b.id, b.text, fingerprint(b.text), v.length, pack(v), now, b.meta ?? null);
     }
   })();
 
@@ -265,7 +347,7 @@ export async function semanticRecall(query, topK = 6, minScore = 0.3) {
 
   let rows;
   try {
-    rows = stmt('SELECT kind, ref_id, text, dim, vec FROM memory_vectors').all();
+    rows = stmt('SELECT kind, ref_id, text, dim, vec, meta FROM memory_vectors').all();
   } catch {
     return [];
   }
@@ -286,10 +368,30 @@ export async function semanticRecall(query, topK = 6, minScore = 0.3) {
     const v = unpack(r.vec);
     let dot = 0;
     for (let i = 0; i < qv.length; i++) dot += qv[i] * v[i];
-    if (dot >= minScore) out.push({ kind: r.kind, id: r.ref_id, text: r.text, score: dot });
+    if (dot >= minScore) {
+      let meta = null;
+      if (r.meta) {
+        try {
+          meta = JSON.parse(r.meta);
+        } catch {
+          meta = null;
+        }
+      }
+      out.push({ kind: r.kind, id: r.ref_id, text: r.text, score: dot, meta });
+    }
   }
   out.sort((a, b) => b.score - a.score);
-  return out.slice(0, Math.min(Math.max(1, topK), 20));
+
+  // 她点过「不相关 / 少提 / 已过时」的不再出现；点过「有用」的抬一点分。
+  const fb = feedbackMap();
+  const kept = [];
+  for (const h of out) {
+    const action = fb.get(feedbackRef(h.text));
+    if (!action) { kept.push(h); continue; }
+    if (action === 'useful') { h.score += 0.03; kept.push(h); }
+    // 其余三种：丢掉
+  }
+  return kept.slice(0, Math.min(Math.max(1, topK), 20));
 }
 
 // 测一下连不连得上。真发一次请求，但只一句话。

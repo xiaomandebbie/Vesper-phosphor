@@ -137,19 +137,20 @@ const STYLE = `
   .title{margin:0;font-size:23px;font-weight:200;letter-spacing:.26em;padding-left:.26em;color:#3a3a3a}
   .lead{margin:6px 0 16px;font-size:12px;line-height:1.7;color:var(--muted);text-align:center}
 
-  /* 对话列表：照她给的那个样子——标题在上、预览在下、条数在右 */
-  .win{display:block;margin-bottom:11px;padding:14px 16px;background:var(--card);
-    border:1px solid var(--line);border-radius:16px;color:inherit;text-decoration:none;
-    box-shadow:0 1px 3px rgba(0,0,0,.05)}
-  .win:active{background:#f4f4f4}
+  /* 对话列表：和现在的聊天列表一个样子——无框、浅灰细线、字小一号（12-09 小满） */
+  .win{display:block;position:relative;margin:0;padding:14px 4px;background:transparent;
+    border:none;border-radius:0;color:inherit;text-decoration:none;box-shadow:none}
+  .win + .win::before{content:'';position:absolute;top:0;left:4px;right:4px;
+    height:1px;background:#efefef}
+  .win:active{background:#f6f6f6}
   .win-top{display:flex;align-items:baseline;gap:10px}
-  .win-name{flex:1;min-width:0;font-size:16px;font-weight:600;color:#1a1a1a;
+  .win-name{flex:1;min-width:0;font-size:14px;font-weight:500;color:#1a1a1a;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .win-when{flex:none;font-size:11px;color:#a0a0a0;font-variant-numeric:tabular-nums}
-  .win-bot{display:flex;align-items:center;gap:10px;margin-top:7px}
-  .win-last{flex:1;min-width:0;font-size:12.5px;line-height:1.6;color:var(--muted);
+  .win-when{flex:none;font-size:10.5px;color:#a8a8a8;font-variant-numeric:tabular-nums}
+  .win-bot{display:flex;align-items:center;gap:10px;margin-top:5px}
+  .win-last{flex:1;min-width:0;font-size:12px;line-height:1.55;color:#6f6f6f;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .win-n{flex:none;font-size:11px;color:#a0a0a0;font-variant-numeric:tabular-nums}
+  .win-n{flex:none;font-size:10.5px;color:#a8a8a8;font-variant-numeric:tabular-nums}
 
   /* 原话：气泡，和聊天页一个谱 */
   .day{margin:18px 0 10px;font-size:11px;color:#a0a0a0;text-align:center;

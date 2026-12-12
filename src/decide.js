@@ -521,6 +521,9 @@ function kindNoteFor(context) {
     if (/^\s*\[Leto/.test(note)) {
       return `这次不是你约的——是 Leto 那边有人叫你，刚投进来（${formatDateTime(context.scheduledAt)}）。下面第一段就是那边带来的话。`;
     }
+    if (/^\s*\[锈潮/.test(note)) {
+      return `这次不是你约的——是锈潮那边有人叫你（私聊、群里或者世界频道），刚投进来（${formatDateTime(context.scheduledAt)}）。下面第一段就是那边带来的话，这一轮只做锈潮的事。`;
+    }
     return `这次醒来是你自己之前安排的（精确唤醒），当时留的note是："${context.selfNote ?? '(无)'}"，原定时间：${formatDateTime(context.scheduledAt)}。`;
   }
   if (context.kind === 'after_cleanup') {
@@ -701,14 +704,19 @@ export async function askShare(messages, results) {
   return s && s !== NULL_STR && s !== UNDEF_STR ? s : null;
 }
 
-// skipPlay：被 Leto 叫醒那一轮不问消遣。
-// 那一轮 run-actions.js 的 isLetoWake 会把上班/花园/锈潮/读书全筛掉，
+// skipPlay：被 Leto / 锈潮叫醒那一轮不问消遣。
+// 那一轮 run-actions.js 的对应那道闸会把上班/花园/别的服务全筛掉，
 // 问了也白问——而这是一整次模型调用，是被叫醒到他开口之间最大的一段等待。
-export async function decideWithMessages(context, { skipPlay = false } = {}) {
+//
+// extraPrompt：被外部的唤醒桥叫醒时，把那件事的说明书直接接在第一条 user 消息
+// 后面。锈潮的用法本来只写在问消遣那一步里，skipPlay 之后就没人告诉他了——
+// 2026-12-11 这条路补的就是这个缺口。
+export async function decideWithMessages(context, { skipPlay = false, extraPrompt = '' } = {}) {
   // 第一阶段：菜单上没有上班、花园、锈潮、共读、Leto（见上面那段注释）
+  const firstUser = buildUserPrompt(context, false);
   const messages = [
     systemMessage(buildSystemPrompt(context, false)),
-    { role: 'user', content: buildUserPrompt(context, false) },
+    { role: 'user', content: extraPrompt ? `${firstUser}${extraPrompt}` : firstUser },
   ];
   const { parsed, content } = await askJson(messages);
   const after = [...messages, { role: 'assistant', content }];

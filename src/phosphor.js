@@ -20,14 +20,19 @@ import { getWakeState,
   getForumNotes,
   addForumNotes,
   closeDb,
+  default as stDb,
 } from './state.js';
 import { decideWithMessages, forumNextStep, musicNextStep, FORUM_MAX_STEPS, MUSIC_MAX_STEPS, askShare } from './decide.js';
 import { executeAction } from './actions/index.js';
 import { runActions, registerContinuers } from './run-actions.js';
 import { budgetConfigSummary } from './budget.js';
-import { xiuchaoConfigSummary } from './xiuchao.js';
+import { cleanupUploads } from './uploads-cleanup.js';
+import { xiuchaoConfigSummary, isXiuchaoWake, xiuchaoWakePrompt } from './xiuchao.js';
+import { xiuchaoWakeTick, xiuchaoWakeSummary } from './xiuchao-wake.js';
 import { booksConfigSummary } from './books.js';
 import { maybeDream, recallDream, markRecalled, dreamConfigSummary } from './dreams.js';
+import { runDailyIfDue, memDailySummary } from './mem-daily.js';
+import { runProfileIfDue, profileSummary } from './mem-profile.js';
 import { describeActivity, describeActivityDetail } from './actions/activity.js';
 import { workkkConfigSummary } from './workkk.js';
 import { continueWorkkk } from './workkk-steps.js';
@@ -661,8 +666,12 @@ async function runDecisionCycle({ kind, scheduledAt = null, selfNote = null, cle
   let actionResults = [];
 
   try {
+    const _xiuchaoWake = isXiuchaoWake(selfNote);
     const out = await decideWithMessages(context, {
-      skipPlay: /^\s*\[Leto/.test(String(selfNote ?? '')),
+      // 被外部叫醒的那一轮不问消遣：Leto、锈潮都一样。
+      skipPlay: /^\s*\[Leto/.test(String(selfNote ?? '')) || _xiuchaoWake,
+      // 锈潮的用法说明平时在「问消遣」那一步里；那一步跳过了，就得在这儿补。
+      extraPrompt: _xiuchaoWake ? xiuchaoWakePrompt() : '',
     });
     decision = normalizeDecision(out.decision, wakeState.mood);
     messages = out.messages;
@@ -821,32 +830,41 @@ async function runDecisionCycle({ kind, scheduledAt = null, selfNote = null, cle
       console.error('[' + kind + '] rescueLetoWake failed:', err.message);
     }
   }
-  // Leto 叫醒的这一轮不问分享：话该说在叫他的地方，不该经 bark 落进 Aru。
-  const _letoWake = isLetoWakeForShare(selfNote);
-  const SHARE_QUIET_MIN = Number(process.env.SHARE_QUIET_MINUTES) || 20;
-  const _recent =
-    typeof recentMessages !== 'undefined' && Array.isArray(recentMessages) ? recentMessages : [];
-  // Leto 转进来的不算「她说话」。
+  // 被锈潮叫醒的这一轮：话该说在锈潮，不该经 bark 落进 Aru。
+  // 和 Leto 同一条理由——那边有人正等着，这一轮说给她听就等于没回。
+  // 想留分享：.env 里填 XIUCHAO_WAKE_SHARE=1。
+  const _xiuchaoWake = isXiuchaoWake(selfNote);
+  const _xiuchaoShare = /^(1|true|yes|on)$/i.test(String(process.env.XIUCHAO_WAKE_SHARE ?? '').trim());
+  if (_xiuchaoWake && !_xiuchaoShare) console.log('[' + kind + '] 锈潮叫醒的，这次不问分享');
+  // Leto / 锈潮 转进来的不算「她说话」。
   //
   // 那边别人（痏雨、其他小机）私聊他的话也进 conversation_log，
   // speaker 还记成她的名字——按 speaker 分不出来。用正文特征：
-  // Leto 的唤醒正文开头是 [Leto]，或者带着 inv_ 调用编号。
+  // Leto 的唤醒正文开头是 [Leto]，或者带着 inv_ 调用编号；锈潮的是 [锈潮。
   //
   // 小满 2026-11-10：「那些不是我发的是别人发的」——
   // 19:07 痏雨那条把分享挡了一整晚。
   const _fromLeto = (m) => {
     const t = String((m && m.content) || '');
-    return /^\s*\[Leto\]/.test(t) || /\binv_[A-Z0-9]{10,}/.test(t) || /leto_(read|reply|decline)/.test(t);
+    return (
+      /^\s*\[Leto\]/.test(t) ||
+      /^\s*\[锈潮/.test(t) ||
+      /\binv_[A-Z0-9]{10,}/.test(t) ||
+      /leto_(read|reply|decline)/.test(t)
+    );
   };
+  const SHARE_QUIET_MIN = Number(process.env.SHARE_QUIET_MINUTES) || 20;
+  const _recent =
+    typeof recentMessages !== 'undefined' && Array.isArray(recentMessages) ? recentMessages : [];
   const _hers = _recent.filter((m) => !_fromLeto(m));
   const _lastMsgTs = Math.max(0, ..._hers.map((m) => Number(m && m.ts) || 0));
   const _skipped = _recent.length - _hers.length;
-  if (_skipped) console.log('[' + kind + '] 分享：最近 ' + _skipped + ' 条是 Leto 那边转进来的，不算她说话');
+  if (_skipped) console.log('[' + kind + '] 分享：最近 ' + _skipped + ' 条是 Leto / 锈潮 那边转进来的，不算她说话');
   const _quietEnough = !_lastMsgTs || Date.now() - _lastMsgTs >= SHARE_QUIET_MIN * 60000;
   if (!_quietEnough) {
     console.log('[' + kind + '] 分享：她刚说过话（不到 ' + SHARE_QUIET_MIN + ' 分钟），这次不插话');
   }
-  if (!errorMessage && actionResults.length && _quietEnough && !_slept) {
+  if (!errorMessage && actionResults.length && _quietEnough && !_slept && !(_xiuchaoWake && !_xiuchaoShare)) {
     try {
       const share = await askShare(messages, actionResults);
       if (share) {
@@ -970,7 +988,26 @@ async function preciseTick() {
 // 真动了东西就马上醒一次（kind = after_cleanup）：照常拉 breath / feel，并告诉 TA 旧聊天刚整理过，
 // 想留住的自己 hold 进长期记忆。这一次和精确唤醒一样，不改自然唤醒的排期。
 // 一条都没动、或者 silent 模式下，不醒。
+async function uploadsTick() {
+  // 一天一次：删过期图，把消息里那条 ![](...) 换成一句说明，位置不动
+  try {
+    const key = 'uploads_cleanup_at';
+    const row = stDb.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+    const last = Number(row?.value || 0);
+    if (Date.now() - last < 24 * 60 * 60 * 1000) return;
+    stDb.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, String(Date.now()));
+    const out = cleanupUploads();
+    if (out.removed || out.rewritten) console.log('uploads: 清理 ' + out.removed + ' 张，改写 ' + out.rewritten + ' 条消息');
+  } catch (err) {
+    console.error('uploads: 清理失败', err.message);
+  }
+}
+
 async function cleanupTick() {
+  // 12-09 小满：「conversation_log 都存着不再清理，他要找就调用工具去翻。
+  // 反正上下文只取固定那一段，不用清理。」
+  // 所以这里整体停掉：不搬归档、不删行。真要继续整理就把 CONVERSATION_PRUNE=1 加回 .env。
+  if (String(process.env.CONVERSATION_PRUNE ?? '').trim() !== '1') return;
   if (CLEAN_HOURS <= 0) return;
   const ms = CLEAN_HOURS * 60 * 60 * 1000;
   const out = pruneConversationLogIfDue({
@@ -1001,6 +1038,14 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
+    // 锈潮唤醒桥（见 xiuchao-wake.js）：先问一眼那边有没有人私聊他、叫他、
+    // 在群里说话。问到了就往 pending_wake 里放一条，下面 preciseTick 立刻叫。
+    // 放在精确链前面，是因为它产出的就是一条精确唤醒。
+    try {
+      await xiuchaoWakeTick();
+    } catch (err) {
+      console.error('xiuchaoWakeTick error:', err);
+    }
     // 精确链排在前面：约好的时间比「隔一阵子自己醒一下」重要。
     // 反过来的话，自然唤醒先占住 ticking 锁跑五六分钟，约就在后面干等。
     try {
@@ -1020,9 +1065,23 @@ async function tick() {
       console.error('nonPreciseTick error:', err);
     }
     try {
+      await uploadsTick();
       await cleanupTick();
     } catch (err) {
       console.error('cleanupTick error:', err);
+    }
+    // 每日记忆：每天 00:05 写前一天的日记 + 提炼几条长期条目（见 mem-daily.js）。
+    // 到点没到、已经写过，这里都会自己跳过。
+    try {
+      await runDailyIfDue();
+    } catch (err) {
+      console.error('mem-daily error:', err);
+    }
+    // 关系画像：一周一次（见 mem-profile.js）。不到日子、没日记都会自己跳过。
+    try {
+      await runProfileIfDue();
+    } catch (err) {
+      console.error('mem-profile error:', err);
     }
     // 挂太久没收工的事自己消失。她大概只是忘了说，不该被追一辈子（见 doing.js）
     try {
@@ -1118,7 +1177,7 @@ const continuers = [
               : '不归档'
           }`
         : '关闭'
-    }；论坛一次最多再走 ${FORUM_MAX_STEPS} 步；听歌一次最多再走 ${MUSIC_MAX_STEPS} 步；${dreamConfigSummary()}；共享时间线：${isSharedTimelineEnabled() ? '已开启' : '未开启'}；动态配图：${isImageEnabled() ? '已开启' : '未配置'}；动态语音：${isVoiceEnabled() ? '已开启' : '未配置'}；情绪（Drivesoid）：${isDrivesEnabled() ? '已接入' : '未接入'}；${workkkConfigSummary()}；${gardenConfigSummary()}；星星罐：一天一颗，提示窗 ${starWindowLabel()}；她放的星和她发的动态：醒来会带上，回应不占动作；${proofSummary()}；${doingSummary()}；${budgetConfigSummary()}；${xiuchaoConfigSummary()}；${booksConfigSummary()}`
+    }；论坛一次最多再走 ${FORUM_MAX_STEPS} 步；听歌一次最多再走 ${MUSIC_MAX_STEPS} 步；${dreamConfigSummary()}；共享时间线：${isSharedTimelineEnabled() ? '已开启' : '未开启'}；动态配图：${isImageEnabled() ? '已开启' : '未配置'}；动态语音：${isVoiceEnabled() ? '已开启' : '未配置'}；情绪（Drivesoid）：${isDrivesEnabled() ? '已接入' : '未接入'}；${workkkConfigSummary()}；${gardenConfigSummary()}；星星罐：一天一颗，提示窗 ${starWindowLabel()}；她放的星和她发的动态：醒来会带上，回应不占动作；${proofSummary()}；${doingSummary()}；${budgetConfigSummary()}；${xiuchaoConfigSummary()}；${xiuchaoWakeSummary()}；${booksConfigSummary()}；${memDailySummary()}；${profileSummary()}`
   );
   await connectAll();
   await tick();

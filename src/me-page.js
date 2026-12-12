@@ -104,21 +104,6 @@ function renderRows() {
       href: '/me/mcp',
     },
     {
-      name: '记忆设置',
-      what: '每轮上限、跳对话记忆、语义索引',
-      href: '/memories/manage/settings',
-    },
-    {
-      name: '导入记忆',
-      what: '把 Aru 导出的条目、资料、信息卡、日记、世界书搬过来',
-      href: '/memories/manage/import',
-    },
-    {
-      name: '导入聊天记录',
-      what: '只导一位协作者的，其他人的不进来',
-      href: '/memories/manage/import/chat-page',
-    },
-    {
       name: '后台日志',
       what: hasLogs
         ? 'VPS 上所有 pm2 进程最近的日志，按进程分开看'
@@ -130,6 +115,11 @@ function renderRows() {
       name: '收藏',
       what: '你收起来的那几条动态',
       href: '/moments/favorites',
+    },
+    {
+      name: '导入',
+      what: '把 Aru 导出的备份搬过来：条目、资料、信息卡、日记、世界书，或者只搬聊天原话',
+      href: '/memories/manage/import',
     },
   ];
   return rows
@@ -197,6 +187,39 @@ const STYLE = `
     background: var(--card); color: var(--muted); font-size: 13px; }
   .out button:active { background: #f5f5f5; }
   .foot { margin: 16px 6px 0; font-size: 11px; line-height: 1.7; color: #9b9b9b; text-align: center; }
+
+  /* 12-09 小满：方框多、字大。统一成「浅底无框 + 小一号」。 */
+  body { font-size: 14px; }
+  .row { margin-bottom: 2px; padding: 14px 12px; background: transparent; border: none;
+    border-radius: 14px; box-shadow: none; }
+  .row:active { background: #f6f6f6; }
+  .row-name { font-size: 15px; font-weight: 500; color: var(--ink); }
+  .row-what { margin-top: 3px; font-size: 12.5px; line-height: 1.6; color: #6f6f6f; }
+  .row-note { border: none; background: #efefef; color: #8a8a8a; }
+  .row-go { color: #c4c4c4; font-size: 16px; }
+  .row-val { color: #8a8a8a; }
+  .out button { border: none; background: #f2f2f2; color: #6f6f6f; }
+  .who-names { font-size: 12.5px; }
+  /* 标题下面那段解释不要了；右边的状态值（…条 / …份）留着。 */
+  .row-what { display: none; }
+
+  /* 笔记本开关那张卡（从记忆页挪过来的，样式跟着这边走） */
+  .card { margin: 4px 0 14px; padding: 14px 15px; background: #f7f7f7; border-radius: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 12.5px; font-weight: 600; color: #6f6f6f; }
+  .notes-books li { padding: 7px 0; }
+  .notes-books label { display: flex; align-items: center; gap: 9px; font-size: 13px; color: #4a4a4a; }
+  .notes-books input[type="checkbox"] { width: 16px; height: 16px; accent-color: #9a9a9a; }
+  .card .sec { font-size: 13px; color: #4a4a4a; }
+  .card .dir { margin: 10px 0 0; font-size: 11.5px; line-height: 1.65; color: #a0a0a0; }
+  .card button { margin-top: 6px; min-height: 38px; padding: 0 18px; border: none;
+    border-radius: 11px; background: #ededed; color: #4a4a4a; font-size: 13px; }
+  .card button:active { background: #e2e2e2; }
+  /* 每条之间一条淡灰细线，两头内缩。 */
+  .row { position: relative; }
+  .row + .row::before {
+    content: ''; position: absolute; top: 0; left: 14px; right: 14px;
+    height: 1px; background: #efefef;
+  }
 `;
 
 function layout(body) {
@@ -225,13 +248,13 @@ export function registerMeRoutes(app, { requireBasicAuth }) {
         <p class="subtitle" lang="en">Me <span aria-hidden="true">✦</span> 设置</p>
       </header>
       ${renderWho()}
+      ${renderMode()}
       ${renderRows()}
       ${renderExtras()}
-      ${renderMode()}
       <form class="out" method="POST" action="/logout">
         <button type="submit">退出登录</button>
       </form>
-      <p class="foot">退出之后要重新输一次密码。</p>`)
+`)
       );
     } catch (err) {
       console.error('me page: 渲染失败', err);
