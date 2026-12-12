@@ -24,6 +24,10 @@
 // 限制：从玻璃底下滑过去的字和卡片不会被弯（PWA 拿不到网页自己的画面），
 // 弯的只有壁纸。没铺壁纸就整套不启用，回到原来的磨砂。
 //
+// 包装层的定位写在行内：liquid-glass.js 里那条
+// .vp-lg > *:not(.vp-lg-warp):not(.vp-tab-pill) { position: relative; z-index: 1 }
+// 优先级比 .vp-lg > .vp-lg-glc 高，只写在 CSS 里会被它盖成 relative、挤进文档流。
+//
 // ── 开关 ──
 //
 // ?gl=0 关掉（对比用）；?gl=1 在电脑 Chrome 上也强制走这条（调试用）。
@@ -33,11 +37,7 @@
 // 注意：下面这段脚本会原样拼进页面，里面不能出现反引号、美元加花括号和反斜杠。
 
 export const GL_CSS = `
-  .vp-lg > .vp-lg-glc {
-    position: absolute; inset: 0; z-index: 0; pointer-events: none;
-    border-radius: inherit; overflow: hidden;
-  }
-  .vp-lg > .vp-lg-glc canvas { display: block; width: 100%; height: 100%; }
+  .vp-lg > .vp-lg-glc canvas { display: block; width: 100%; height: 100%; max-width: none; }
   /* 边上那圈糊由 canvas 管了，Safari 那层「只糊边」的兜底让开，省一次合成 */
   html.vp-lg-gl .vp-lg > .vp-lg-edge { display: none; }
 `;
@@ -273,6 +273,8 @@ export const GL_SCRIPT = `(function () {
     var wrap = document.createElement('span');
     wrap.className = 'vp-lg-glc';
     wrap.setAttribute('aria-hidden', 'true');
+    wrap.style.cssText = 'position:absolute;inset:0;z-index:0;pointer-events:none;'
+      + 'border-radius:inherit;overflow:hidden;';
     if (!ready) wrap.style.display = 'none';
     var cv = document.createElement('canvas');
     cv.width = 1; cv.height = 1;
