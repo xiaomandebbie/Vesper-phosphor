@@ -36,6 +36,7 @@ import { GLASS_HEAD } from './glass-look.js';
 // 12-10 深夜：iOS/Safari 没有 backdrop-filter: url()，真折射做不出来 ——
 // 这条是 canvas 版：把玻璃底下的内容画下来再掰弯。只给底栅用。
 import { LENS_CSS, LENS_SCRIPT } from './glass-lens.js';
+import { GL_CSS, GL_SCRIPT } from './glass-gl.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -376,7 +377,7 @@ export const CHROME_CSS = `
     .vp-veil::before, .vp-menu-panel { animation: none; }
     .vp-bars i { transition: none; }
   }
-${FACE_CSS}${FACE_PATCH_CSS}${FLOURISH_CSS}${STAR_ENTRY_CSS}${TABS_CSS}${GLASS_CSS}${LENS_CSS}`;
+${FACE_CSS}${FACE_PATCH_CSS}${FLOURISH_CSS}${STAR_ENTRY_CSS}${TABS_CSS}${GLASS_CSS}${LENS_CSS}${GL_CSS}`;
 
 // 放在 </body> 前：铺上夜空的星星层，菜单点外面收起，站内链接和菜单里的外部页面走星星转场，固定的菜单可以拖
 import { PWA_SCRIPT } from './pwa.js';
@@ -606,4 +607,5 @@ ${STAR_ENTRY_SCRIPT}
 ${PWA_SCRIPT}
 ${TABS_SCRIPT}
 ${GLASS_SCRIPT}
-${LENS_SCRIPT}`;
+${LENS_SCRIPT}
+${GL_SCRIPT}`;

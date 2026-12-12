@@ -759,6 +759,7 @@ const GLASS_CARD_SCRIPT = `(function () {
       var engine = (document.documentElement.getAttribute('data-lg-engine') || '').trim();
       engineEl.textContent = '这台设备：' + ({
         refract: '支持真折射（Chromium / Edge）—— 边上的字会被压弯',
+        webgl: 'WebGL：真折射（壁纸被弯，边上带色散）',
         webkit: 'Safari / WebKit：没有真折射，走「磨砂 + 边光」那条路（浏览器的限制）',
         plain: '浏览器不支持 backdrop-filter：只能上色，糊和折射都没有'
       }[engine] || '还没跑起来（开玻璃之后刷新一次）');
