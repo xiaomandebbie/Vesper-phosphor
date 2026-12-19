@@ -108,13 +108,36 @@ function contentToText(content) {
   return '';
 }
 
+// OpenClaw 会在用户消息后追加一条独立的“运行时上下文” user 消息（日期、系统事件等），
+// 它不是对方本人说的话；微信等渠道还会在消息前包一层 [WeChat ... 时间] 信封。
+// 记 conversation_log 时要跳过运行时上下文，并退回它前面那条真正的用户消息。
+const OPENCLAW_RUNTIME_CONTEXT_BLOCK =
+  /(?:^|\n)\s*OpenClaw runtime context:[\s\S]*?End OpenClaw runtime context\.\s*(?=\n|$)/g;
+const OPENCLAW_INTERNAL_CONTEXT_BLOCK =
+  /<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>[\s\S]*?<<<END_OPENCLAW_INTERNAL_CONTEXT>>>\s*/g;
+const OPENCLAW_ENVELOPE_PREFIX =
+  /^\[(?:[^\]\n]*?\s)?(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+[A-Za-z0-9+:-]+\]\s*/;
+
+function stripOpenClawContextBlocks(text) {
+  return String(text ?? '')
+    .replace(OPENCLAW_RUNTIME_CONTEXT_BLOCK, '\n')
+    .replace(OPENCLAW_INTERNAL_CONTEXT_BLOCK, '');
+}
+
+function isOpenClawRuntimeContextOnly(content) {
+  const raw = contentToText(content);
+  if (!/OpenClaw runtime context:|<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>/.test(raw)) return false;
+  return !stripOpenClawContextBlocks(raw).replace(OPENCLAW_ENVELOPE_PREFIX, '').trim();
+}
+
 // 聊天前端会把 <environment> 环境块和 <sent_at> 时间戳拼进用户消息里。
 // 这些是给对话侧看的上下文，不是对方本人说的话；原样记进 conversation_log 的话，
 // decide.js 拿到的"最近对话"会全是环境噪音，真正说了什么反而被挤掉。
 function stripInjectedBlocks(content) {
-  return contentToText(content)
+  return stripOpenClawContextBlocks(contentToText(content))
     .replace(/<environment>[\s\S]*?<\/environment>/g, '')
     .replace(/<sent_at[^>]*>/g, '')
+    .replace(OPENCLAW_ENVELOPE_PREFIX, '')
     .trim();
 }
 
@@ -146,12 +169,23 @@ function recordUserMessage(messages, source) {
   if (!Array.isArray(messages) || !messages.length) return;
   const last = messages[messages.length - 1];
   if (!last || last.role !== 'user') return;
+  // OpenClaw 的运行时上下文会作为最后一条 user 消息出现。只在这段连续 user 消息里
+  // 往前找真正的用户消息；如果前面已经是 tool/assistant，就保持原来的“不重复记”行为。
+  let target = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m || m.role !== 'user') break;
+    if (isOpenClawRuntimeContextOnly(m.content)) continue;
+    target = m;
+    break;
+  }
+  if (!target) return;
   // 攒着的几句话合递上来时，前面带「【12-09 21:53】」这种时间戳（见 chat-bus 的 joinPending）。
   // 模型要看到时间，但**存进库的应当是原文**——不然刷新后气泡里会顶着一串时间戳。
   // 她发的图现在是数组型 content（文字 + image_url 片段），存库只留文字
-  const rawText = Array.isArray(last.content)
-    ? last.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n')
-    : last.content;
+  const rawText = Array.isArray(target.content)
+    ? target.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n')
+    : target.content;
   const cleaned = stripInjectedBlocks(rawText)
     .replace(/^【\\d{2}-\\d{2} \\d{2}:\\d{2}】\\s*/gm, '')
     .replace(/【\\d{2}-\\d{2} \\d{2}:\\d{2}】\\s*/g, ' ')
@@ -450,7 +484,7 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
       console.error('gateway: 记忆注入失败，这一轮不加（不影响对话）:', err.message);
     }
   }
-  if (recordConversation) messages = injectElsewhere(messages, { excludeSource: route.conversationSource });
+  if (recordConversation) messages = injectElsewhere(messages, { excludeSource: conversationSource });
 
   // 小酒馆（见 proof-gateway.js）：只管聊天这条线路。
   // 每轮读一次 Proof 状态追在输入末尾；断片期间把那段从模型可见输入里捡掉。
