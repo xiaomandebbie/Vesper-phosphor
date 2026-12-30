@@ -5,6 +5,7 @@ import { StringDecoder } from 'string_decoder';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { addConversationMessage, getRecentConversation, logCaptureWarning } from './state.js';
+import { markChatBusy } from './chat-busy.js';
 import { getSharedContext, formatContextText } from './context.js';
 import { isDrivesEnabled, reportUserMessage, reportAssistantMessage } from './drives.js';
 import { applyProof } from './proof-gateway.js';
@@ -32,6 +33,17 @@ const AI_NAME = process.env.AI_DISPLAY_NAME || 'assistant';
 // chat / aru-chat 两条线路三个前端都在用：Aru、自建 /app、Aru 桥。
 // 光看请求分不出来，所以让前端自己带 X-Vesper-Source 头说清楚；
 // 没带就用 CONVERSATION_SOURCE_DEFAULT，默认 aru。
+
+// 12-27：自动唤醒记的那一行「（2026-12-27 19:59 自动唤醒：本次未发送推送｜用了 …）」
+// 是**时间线标记**，不是谁说的话。原来跟着 aru-chat 一起落进了 conversation_log，
+// 于是聊天窗里多出一条括号气泡（她 12-27 撞上了）。
+// 认出来就单独记成 source='wake/event'：还在库里、还能进上下文，但窗里不显示。
+const WAKE_EVENT_RE =
+  /^\s*[（(]\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]?\d{1,2}[:：]\d{2}(?::\d{2})?\s*(?:自动唤醒：本次未发送(?:推送)?|刚刚发送了推送|刚刚给[^：:｜|）)]{0,24}发了\s*(?:Bark|ntfy)?\s*推送)/;
+
+function sourceFor(content, fallback) {
+  return WAKE_EVENT_RE.test(String(content ?? '')) ? 'wake/event' : fallback;
+}
 function conversationSourceOf(req) {
   const header = String(req.headers['x-vesper-source'] ?? '').trim();
   if (header) return header.slice(0, 48);
@@ -70,6 +82,13 @@ routingTable['aru-chat'] = clientUpstream;
 // 它会把时间天气拼进 user 消息，走 aru-chat 就被记成小满说了话。
 routingTable['uranus'] = { ...clientUpstream, source: 'uranus' };
 
+// 桌面上的那个文字窗口（ATI，Augustine — Text Interface）专用。
+// 和 dsh 一样是「自己不带记忆」的线路，但记忆它自己从 Ombre Brain 拿（/v1/memory），
+// 这里不再注入一遍。它每轮发的是程序拼的上下文、回的是动作 JSON，那些不是人话——
+// 所以 source 不写 client，自动记录那一步就不做了（见 recordConversation），
+// 真正说出口的两句由它自己调 POST /v1/conversation 交上来，带 source=desktop。
+routingTable['ati-chat'] = { ...clientUpstream, source: 'ati', conversationSource: 'desktop' };
+
 // DSH 专用：上游和 aru-chat 完全一样，只把记进 log 的来源固定成 dsh。
 // 这样 conversation_log 里能分出「这句是在 DSH 说的」，注入到别的端时也带 [dsh]。
 // source 仍然是 client，所以照常记录、照常走 cross-front 补差。
@@ -77,14 +96,6 @@ routingTable['uranus'] = { ...clientUpstream, source: 'uranus' };
 // Aru 那边调用模型时自己有和晨暮星同一套记忆逻辑，这边再注入一遍就是双份；
 // DSH 不会，所以 dsh 这条线路要注入。
 routingTable['dsh'] = { ...clientUpstream, conversationSource: 'dsh', memory: 'inject' };
-
-// 桌面上的那个文字窗口（ATI，Augustine — Text Interface）专用。
-// 和 dsh 一样是「自己不带记忆」的线路，所以记忆照样注入；
-// 但它每轮发的是程序拼的上下文、回的是动作 JSON，那些不是人话——
-// 所以 source 不写 client，自动记录那一步就不做了（见 recordConversation），
-// 真正说出口的两句由它自己调 POST /v1/conversation 交上来，带上 source=desktop。
-// 记忆不在这里注入：它自己会去 Ombre Brain 拿（/v1/memory），再注入一遍就是两份。
-routingTable['ati-chat'] = { ...clientUpstream, source: 'ati', conversationSource: 'desktop' };
 
 function requireGatewayAuth(req, res, next) {
   const auth = req.headers['authorization'];
@@ -108,36 +119,13 @@ function contentToText(content) {
   return '';
 }
 
-// OpenClaw 会在用户消息后追加一条独立的“运行时上下文” user 消息（日期、系统事件等），
-// 它不是对方本人说的话；微信等渠道还会在消息前包一层 [WeChat ... 时间] 信封。
-// 记 conversation_log 时要跳过运行时上下文，并退回它前面那条真正的用户消息。
-const OPENCLAW_RUNTIME_CONTEXT_BLOCK =
-  /(?:^|\n)\s*OpenClaw runtime context:[\s\S]*?End OpenClaw runtime context\.\s*(?=\n|$)/g;
-const OPENCLAW_INTERNAL_CONTEXT_BLOCK =
-  /<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>[\s\S]*?<<<END_OPENCLAW_INTERNAL_CONTEXT>>>\s*/g;
-const OPENCLAW_ENVELOPE_PREFIX =
-  /^\[(?:[^\]\n]*?\s)?(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+[A-Za-z0-9+:-]+\]\s*/;
-
-function stripOpenClawContextBlocks(text) {
-  return String(text ?? '')
-    .replace(OPENCLAW_RUNTIME_CONTEXT_BLOCK, '\n')
-    .replace(OPENCLAW_INTERNAL_CONTEXT_BLOCK, '');
-}
-
-function isOpenClawRuntimeContextOnly(content) {
-  const raw = contentToText(content);
-  if (!/OpenClaw runtime context:|<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>/.test(raw)) return false;
-  return !stripOpenClawContextBlocks(raw).replace(OPENCLAW_ENVELOPE_PREFIX, '').trim();
-}
-
 // 聊天前端会把 <environment> 环境块和 <sent_at> 时间戳拼进用户消息里。
 // 这些是给对话侧看的上下文，不是对方本人说的话；原样记进 conversation_log 的话，
 // decide.js 拿到的"最近对话"会全是环境噪音，真正说了什么反而被挤掉。
 function stripInjectedBlocks(content) {
-  return stripOpenClawContextBlocks(contentToText(content))
+  return contentToText(content)
     .replace(/<environment>[\s\S]*?<\/environment>/g, '')
     .replace(/<sent_at[^>]*>/g, '')
-    .replace(OPENCLAW_ENVELOPE_PREFIX, '')
     .trim();
 }
 
@@ -169,23 +157,12 @@ function recordUserMessage(messages, source) {
   if (!Array.isArray(messages) || !messages.length) return;
   const last = messages[messages.length - 1];
   if (!last || last.role !== 'user') return;
-  // OpenClaw 的运行时上下文会作为最后一条 user 消息出现。只在这段连续 user 消息里
-  // 往前找真正的用户消息；如果前面已经是 tool/assistant，就保持原来的“不重复记”行为。
-  let target = null;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (!m || m.role !== 'user') break;
-    if (isOpenClawRuntimeContextOnly(m.content)) continue;
-    target = m;
-    break;
-  }
-  if (!target) return;
   // 攒着的几句话合递上来时，前面带「【12-09 21:53】」这种时间戳（见 chat-bus 的 joinPending）。
   // 模型要看到时间，但**存进库的应当是原文**——不然刷新后气泡里会顶着一串时间戳。
   // 她发的图现在是数组型 content（文字 + image_url 片段），存库只留文字
-  const rawText = Array.isArray(target.content)
-    ? target.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n')
-    : target.content;
+  const rawText = Array.isArray(last.content)
+    ? last.content.filter((p) => p && p.type === 'text').map((p) => p.text).join('\n')
+    : last.content;
   const cleaned = stripInjectedBlocks(rawText)
     .replace(/^【\\d{2}-\\d{2} \\d{2}:\\d{2}】\\s*/gm, '')
     .replace(/【\\d{2}-\\d{2} \\d{2}:\\d{2}】\\s*/g, ' ')
@@ -193,7 +170,7 @@ function recordUserMessage(messages, source) {
   if (!cleaned) return;
   const context = isDrivesEnabled() ? drivesContext() : [];
   try {
-    addConversationMessage(USER_NAME, cleaned, source);
+    addConversationMessage(USER_NAME, cleaned, sourceFor(cleaned, source));
   } catch (err) {
     console.error('gateway: addConversationMessage(user) failed:', err.message);
   }
@@ -464,6 +441,9 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
   if (_isUranusJudge) console.log('gateway: Uranus 问小时数，这轮不记进 conversation_log');
   const recordConversation = route.source === 'client' && !_isUranusJudge;
   const conversationSource = route.conversationSource ?? conversationSourceOf(req);
+  // 网关这条线在跑（晨暮星 / Aru 都走这儿）：登记「忙」，自动唤醒先等
+  // Aru 的多步工具调用也是一个个请求过来的，每个都续一下
+  if (recordConversation) markChatBusy(150000);
   if (recordConversation) recordUserMessage(req.body.messages, conversationSource);
 
   let messages = route.injectSharedContext
@@ -484,7 +464,7 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
       console.error('gateway: 记忆注入失败，这一轮不加（不影响对话）:', err.message);
     }
   }
-  if (recordConversation) messages = injectElsewhere(messages, { excludeSource: conversationSource });
+  if (recordConversation) messages = injectElsewhere(messages, { excludeSource: route.conversationSource });
 
   // 小酒馆（见 proof-gateway.js）：只管聊天这条线路。
   // 每轮读一次 Proof 状态追在输入末尾；断片期间把那段从模型可见输入里捡掉。
@@ -547,7 +527,7 @@ app.post('/v1/chat/completions', requireGatewayAuth, async (req, res) => {
           const cleaned = text.replace(/<aru-tool[\s\S]*?<\/aru-tool\s*>/gi, '').trim();
           if (!cleaned) return;
           try {
-            addConversationMessage(AI_NAME, cleaned, conversationSource);
+            addConversationMessage(AI_NAME, cleaned, sourceFor(cleaned, conversationSource));
           } catch (err) {
             console.error('gateway: addConversationMessage(assistant) failed:', err.message);
           }
